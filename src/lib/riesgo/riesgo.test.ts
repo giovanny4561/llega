@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EntradaRiesgo } from "@/lib/tipos";
-import { evaluarRiesgo, combinar, nivelDe } from "./index";
+import { evaluarRiesgo, nivelDe } from "./index";
 import { aplicarReglas, mediana, paisDeTelefono } from "./reglas";
 import { TIMEOUT_MS, leerJuicio } from "./ia";
 import casos from "./casos.json";
@@ -38,7 +38,7 @@ describe("reglas", () => {
   it("número cambiado: misma relación con otro teléfono (y no cuenta además como nuevo)", () => {
     const e = entrada({
       destinatario: { nombre: "Mamá", telefono: "+584247770000", pais: "VE", relacion: "Mamá " },
-      historial: [{ telefono: MAMA, montoUsd: "100", fecha: "2026-10-28", relacion: "mamá" } as EntradaRiesgo["historial"][number]],
+      historial: [{ telefono: MAMA, montoUsd: "100", fecha: "2026-10-28", relacion: "mamá" }],
     });
     const h = aplicarReglas(e);
     expect(ids({ senales: h })).toEqual(["numero_cambiado"]);
@@ -73,10 +73,14 @@ describe("combinación", () => {
   it("umbrales", () => {
     expect([nivelDe(34), nivelDe(35), nivelDe(69), nivelDe(70)]).toEqual(["bajo", "medio", "medio", "alto"]);
   });
-  it("manda la señal más fuerte y la otra suma", () => {
-    expect(combinar(0, 0)).toBe(0);
-    expect(combinar(15, 90)).toBe(95);
-    expect(combinar(50, 90)).toBe(100);
+  it("las reglas son piso: la IA no puede bajar un número cambiado a bajo", async () => {
+    const e = entrada({
+      destinatario: { nombre: "Mamá", telefono: "+584247770000", pais: "VE", relacion: "mamá" },
+      historial: [{ telefono: MAMA, montoUsd: "100", fecha: "2026-10-28", relacion: "mamá" }],
+      mensaje: "hija, número nuevo",
+    });
+    const r = await evaluarRiesgo(e, { llm: juicio({ tipo: "ninguna", probabilidad: 0 }) });
+    expect(r).toMatchObject({ nivel: "medio", puntaje: 50, sugerencia: "Llama a tu mamá al número que ya tenías guardado, no al nuevo." });
   });
 });
 
@@ -172,7 +176,7 @@ describe("evaluarRiesgo", () => {
     const e = entrada({
       montoUsd: "450",
       destinatario: { nombre: "Mamá", telefono: "+584247770000", pais: "VE", relacion: "mamá" },
-      historial: [{ telefono: MAMA, montoUsd: "100", fecha: "2026-10-28", relacion: "mamá" } as EntradaRiesgo["historial"][number]],
+      historial: [{ telefono: MAMA, montoUsd: "100", fecha: "2026-10-28", relacion: "mamá" }],
       mensaje: "hola",
     });
     expect((await evaluarRiesgo(e, { llm: null })).nivel).toBe("alto");

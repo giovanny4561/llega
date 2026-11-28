@@ -3,9 +3,6 @@ import type { EntradaRiesgo, Pais, Senal } from "@/lib/tipos";
 /** Señal interna: lleva la sugerencia de verificación que le corresponde. */
 export type Hallazgo = Senal & { sugerencia?: string };
 
-// tipos.ts aún no declara nombre/relacion en el historial; si llegan, habilitan la regla de número cambiado.
-type Previo = EntradaRiesgo["historial"][number] & { nombre?: string; relacion?: string };
-
 export const NOMBRE_PAIS: Record<Pais, string> = {
   CO: "Colombia",
   VE: "Venezuela",
@@ -62,7 +59,7 @@ export interface Contexto {
 export function contexto(e: EntradaRiesgo): Contexto {
   const tel = digitos(e.destinatario.telefono);
   const montos = e.historial.map((h) => Number(h.montoUsd)).filter(Number.isFinite);
-  const paises = [...new Set(e.historial.map((h) => paisDeTelefono(h.telefono)).filter((p): p is Pais => !!p))];
+  const paises = [...new Set(e.historial.map((h) => h.pais ?? paisDeTelefono(h.telefono)).filter((p): p is Pais => !!p))];
   return {
     telefonoConocido: e.historial.some((h) => digitos(h.telefono) === tel),
     enviosPrevios: e.historial.length,
@@ -75,7 +72,7 @@ export function contexto(e: EntradaRiesgo): Contexto {
 export function aplicarReglas(e: EntradaRiesgo): Hallazgo[] {
   const hallazgos: Hallazgo[] = [];
   const tel = digitos(e.destinatario.telefono);
-  const historial = e.historial as Previo[];
+  const historial = e.historial;
   const aEste = historial.filter((h) => digitos(h.telefono) === tel);
   const nuevo = aEste.length === 0;
   const persona = quien(e);

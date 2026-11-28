@@ -1,5 +1,5 @@
 import type { AccionRiesgo, EntradaRiesgo, NivelRiesgo, ResultadoRiesgo } from "@/lib/tipos";
-import { SISTEMA, TIMEOUT_MS, armarUsuario, leerJuicio, llmOpenRouter, type JuicioIa, type Llm } from "./ia";
+import { SISTEMA, TIMEOUT_MS, armarUsuario, leerJuicio, llmGateway, type JuicioIa, type Llm } from "./ia";
 import { aplicarReglas, contexto, quien, type Hallazgo } from "./reglas";
 
 export type { Llm } from "./ia";
@@ -29,11 +29,6 @@ export function nivelDe(puntaje: number): NivelRiesgo {
   return puntaje >= 70 ? "alto" : puntaje >= 35 ? "medio" : "bajo";
 }
 
-/** La señal más fuerte manda; la otra fuente suma un poco porque coincidir refuerza el riesgo. */
-export function combinar(reglas: number, ia: number): number {
-  return Math.min(100, Math.round(Math.max(reglas, ia) + 0.3 * Math.min(reglas, ia)));
-}
-
 function conTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let t: ReturnType<typeof setTimeout> | undefined;
   const limite = new Promise<never>((_, rej) => {
@@ -54,7 +49,7 @@ export async function evaluarRiesgo(
   opts: { llm?: Llm | null } = {},
 ): Promise<ResultadoRiesgo> {
   const inicio = Date.now();
-  const llm = opts.llm === undefined ? llmOpenRouter : opts.llm;
+  const llm = opts.llm === undefined ? llmGateway : opts.llm;
   const reglas = aplicarReglas(e);
   const puntajeReglas = Math.min(100, reglas.reduce((s, h) => s + h.peso, 0));
   const hallazgos: Hallazgo[] = [...reglas];
@@ -78,7 +73,8 @@ export async function evaluarRiesgo(
     if (juicio) {
       iaUsada = true;
       const pesoIa = Math.round(juicio.probabilidad * 100);
-      puntaje = combinar(puntajeReglas, pesoIa);
+      // La IA ya recibe los hechos de las reglas: sumarlos los contaría dos veces; las reglas quedan como piso.
+      puntaje = Math.max(puntajeReglas, pesoIa);
       const sugerencia = juicio.sugerencia || undefined;
       if (pesoIa >= MIN_PESO_IA) {
         const textos = juicio.senales.length ? juicio.senales : [TEXTO_TIPO[juicio.tipo]];

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { EntradaRiesgo, NivelRiesgo, ResultadoRiesgo } from "@/lib/tipos";
 import { evaluarRiesgo } from "./index";
-import { consultarOpenRouter, type Llm } from "./ia";
+import { consultarIa, type Llm } from "./ia";
 import casos from "./casos.json";
 
-// Precio público de openai/gpt-4.1-mini (USD por millón de tokens); solo si OpenRouter no reporta el costo.
+// Precio público de openai/gpt-4.1-mini (USD por millón de tokens); solo si el gateway no reporta el costo.
 const PRECIO = { entrada: 0.4, salida: 1.6 };
 const NIVELES: NivelRiesgo[] = ["bajo", "medio", "alto"];
 
@@ -15,7 +15,7 @@ describe.skipIf(!process.env.INTEGRACION)("evaluación con la IA real", () => {
     const latencias: number[] = [];
     const errores = new Map<string, number>();
     const llm: Llm = async (s, u) => {
-      const r = await consultarOpenRouter(s, u).catch((e: Error) => {
+      const r = await consultarIa(s, u).catch((e: Error) => {
         errores.set(e.message, (errores.get(e.message) ?? 0) + 1);
         throw e;
       });
