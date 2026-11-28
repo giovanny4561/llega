@@ -38,7 +38,7 @@ PARA BELO (viabilidad de implementación)
 - Ningún agente mueve plata solo: cada envío lo decide la persona.
 
 CÓMO PROBARLO
-Abre la demo en el celular → «Probar como María» o uno de los tres casos («El envío del mes», «Mamá, cambié de número», «Ganaste un premio») → en el comprobante, «Abrir como Carmen». En /como-funciona está qué es real y qué es simulado.
+Abre la demo en el celular → «Probar como María» o uno de los tres casos («El envío del mes», «Mamá, cambié de número», «Ganaste un premio») → en el comprobante, «Abrir como Carmen». En /como-funciona está qué es real y qué es simulado, y en /panel las métricas en vivo: ahorro para las familias, plata protegida, economía por envío (margen ~71 %) y cada movimiento verificable en BaseScan.
 Escala de la demo: cada US$1 que ves viaja como US$0,01 de prueba, porque el faucet público da 20 USDC cada 2 horas. En la demo, la plata no reclamada vuelve en 2 horas.
 
 Código escrito durante el hackathon. Créditos y referencias en el README.
