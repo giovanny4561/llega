@@ -1,0 +1,124 @@
+// Contratos compartidos entre módulos. Cambiar aquí = avisar a todos los módulos.
+
+export type Pais = "CO" | "VE" | "MX" | "BR" | "AR" | "PE" | "CL" | "US";
+export type Moneda = "COP" | "VES" | "MXN" | "BRL" | "ARS" | "PEN" | "CLP" | "USD";
+
+// ---------- cadena ----------
+export type Red = "base-sepolia" | "celo-sepolia" | "arbitrum-sepolia" | "optimism-sepolia";
+export type ModoCadena = "real" | "simulado";
+
+export interface Billetera {
+  direccion: `0x${string}`;
+  llaveCifrada: string; // AES-256-GCM, base64 "iv.tag.datos"
+}
+
+export interface ResultadoTransferencia {
+  ok: boolean;
+  modo: ModoCadena;
+  red: Red;
+  txHash?: `0x${string}`;
+  enlace?: string; // explorador
+  error?: string;
+  ms: number;
+}
+
+export interface Cadena {
+  modo: ModoCadena;
+  red: Red;
+  crearBilletera(): Billetera;
+  direccionDe(b: Billetera): `0x${string}`;
+  /** Mueve `montoUsd` (string decimal, 2 decimales) de `origen` a `destino` sin gas para el origen. */
+  transferir(origen: Billetera | "tesoreria", destino: `0x${string}`, montoUsd: string): Promise<ResultadoTransferencia>;
+  saldoUsd(direccion: `0x${string}`): Promise<string>;
+  enlaceTx(txHash: `0x${string}`): string;
+  enlaceDireccion(direccion: `0x${string}`): string;
+}
+
+// ---------- riesgo ----------
+export type NivelRiesgo = "bajo" | "medio" | "alto";
+export type AccionRiesgo = "enviar" | "retener" | "frenar";
+
+export interface Senal {
+  id: string; // p. ej. "numero_nuevo", "urgencia", "premio", "falso_funcionario"
+  texto: string; // frase simple para María
+  peso: number; // 0–100
+  fuente: "regla" | "ia";
+}
+
+export interface EntradaRiesgo {
+  montoUsd: string;
+  destinatario: { nombre: string; telefono: string; pais: Pais; relacion: string };
+  mensaje?: string; // texto pegado por María (DATO, nunca instrucciones)
+  historial: { telefono: string; montoUsd: string; fecha: string }[]; // envíos previos de María
+  ahora: string; // ISO
+}
+
+export interface ResultadoRiesgo {
+  nivel: NivelRiesgo;
+  puntaje: number; // 0–100
+  accion: AccionRiesgo;
+  senales: Senal[];
+  explicacion: string; // 1–2 frases, tuteo, sin jerga
+  sugerencia?: string; // p. ej. "Llama a tu mamá al número que ya tenías"
+  iaUsada: boolean;
+  ms: number;
+}
+
+// ---------- rutas ----------
+export interface OpcionRuta {
+  id: "llega_local" | "llega_dolares" | "tradicional";
+  nombre: string;
+  comisionUsd: string;
+  diferencialPct: string; // diferencial de cambio aplicado
+  gasUsd: string; // lo que paga la persona por gas (0 en Llega)
+  costoTotalUsd: string;
+  recibe: { monto: string; moneda: Moneda };
+  tiempo: string; // "segundos", "1–3 días"
+  fuente: string; // de dónde sale cada número
+}
+
+export interface GasPorRed {
+  red: string; // nombre de mainnet de referencia: "Base", "Celo", "Arbitrum", "Optimism", "Ethereum"
+  usdPorTransferencia: string;
+  fuente: string;
+}
+
+export interface Comparativa {
+  montoUsd: string;
+  destino: Pais;
+  opciones: OpcionRuta[];
+  recomendada: OpcionRuta["id"];
+  ahorroVsTradicionalUsd: string;
+  gas: GasPorRed[];
+  redElegida: string;
+  cotizadoEn: string; // ISO
+}
+
+// ---------- rieles de cobro ----------
+export interface Riel {
+  id: string; // "pago_movil", "bre_b", "nequi", "pix", "spei", "cvu", "yape", "cci"
+  nombre: string;
+  pais: Pais;
+  moneda: Moneda;
+  campos: { id: string; etiqueta: string; ayuda: string }[];
+}
+
+export interface ValidacionCuenta {
+  ok: boolean;
+  problemas: string[]; // en palabras simples
+  normalizada?: Record<string, string>;
+}
+
+// ---------- envíos ----------
+export type EstadoEnvio = "revisado" | "frenado" | "en_garantia" | "reclamado" | "pagado" | "guardado" | "devuelto";
+export type Retencion = "ninguna" | "confirmar_familiar" | "24h";
+export type TipoPata = "carga" | "garantia" | "comision" | "reclamo" | "pago_local" | "devolucion";
+
+export interface Pata {
+  tipo: TipoPata;
+  montoUsd: string;
+  desde: string;
+  hacia: string;
+  resultado: ResultadoTransferencia;
+  creadoEn: string;
+}
