@@ -40,7 +40,6 @@ const REDES = [
   { red: "Optimism", rpc: "https://mainnet.optimism.io", token: "ETH", l2: true },
   { red: "Ethereum", rpc: "https://ethereum-rpc.publicnode.com", token: "ETH", l2: false },
 ] as const;
-const ELEGIBLES = new Set<string>(["Base", "Celo", "Arbitrum", "Optimism"]);
 
 type Par = { par: string; bid: number; ask: number };
 type Precios = { pares: Map<string, Par>; en: string };
@@ -244,8 +243,14 @@ export async function compararRutas(p: { montoUsd: string; destino: Pais }): Pro
     },
   ];
 
-  const elegibles = gas.filter((g) => ELEGIBLES.has(g.red));
-  const masBarata = elegibles.sort((a, b) => Number(a.usdPorTransferencia) - Number(b.usdPorTransferencia))[0];
+  // La red elegida es donde de verdad se mueve el envío (RED), no la más barata de la tabla:
+  // decir otra cosa en el comprobante sería falso.
+  const OPERATIVA: Record<string, string> = {
+    "base-sepolia": "Base",
+    "celo-sepolia": "Celo",
+    "arbitrum-sepolia": "Arbitrum",
+    "optimism-sepolia": "Optimism",
+  };
 
   return {
     montoUsd: monto.toFixed(2),
@@ -254,8 +259,7 @@ export async function compararRutas(p: { montoUsd: string; destino: Pais }): Pro
     recomendada: "llega_local",
     ahorroVsTradicionalUsd: (costoTradicional - costoLocal).toFixed(2),
     gas,
-    // Sin datos de gas se informa Base, la red donde opera Llega por defecto.
-    redElegida: masBarata?.red ?? "Base",
+    redElegida: OPERATIVA[process.env.RED ?? "base-sepolia"] ?? "Base",
     cotizadoEn: precios.en,
   };
 }

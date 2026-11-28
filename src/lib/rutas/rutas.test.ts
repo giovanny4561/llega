@@ -101,11 +101,11 @@ describe("compararRutas con el snapshot real de Belo", () => {
     expect(opcion(c, "llega_local")).toMatchObject({ diferencialPct: "0.00", recibe: { monto: "20.00", moneda: "USD" } });
   });
 
-  it("gas por red: omite la RPC caída y elige la más barata entre las L2, sin contar Ethereum", async () => {
+  it("gas por red: omite la RPC caída; la red elegida es la operativa (RED), no la más barata", async () => {
     const c = await rutas.compararRutas({ montoUsd: "50", destino: "CO" });
     const gas = Object.fromEntries(c.gas.map((g) => [g.red, g.usdPorTransferencia]));
     expect(gas).toEqual({ Base: "0.000852", Celo: "0.001025", Optimism: "0.000155", Ethereum: "0.000000" });
-    expect(c.redElegida).toBe("Optimism");
+    expect(c.redElegida).toBe("Base");
     expect(c.gas.find((g) => g.red === "Base")!.fuente).toContain("Aproximado");
     expect(c.gas.find((g) => g.red === "Ethereum")!.fuente).not.toContain("Aproximado");
     expect(c.gas.find((g) => g.red === "Celo")!.fuente).toContain("Coinbase");
