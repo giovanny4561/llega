@@ -1,5 +1,5 @@
 import type { AccionRiesgo, EntradaRiesgo, NivelRiesgo, ResultadoRiesgo } from "@/lib/tipos";
-import { SISTEMA, TIMEOUT_MS, armarUsuario, leerJuicio, llmGateway, type JuicioIa, type Llm } from "./ia";
+import { SISTEMA, TIMEOUT_MS, armarUsuario, leerJuicio, llmGateway, tieneContacto, type JuicioIa, type Llm } from "./ia";
 import { aplicarReglas, contexto, quien, type Hallazgo } from "./reglas";
 
 export type { Llm } from "./ia";
@@ -24,6 +24,23 @@ const TEXTO_TIPO: Record<JuicioIa["tipo"], string> = {
   compra_falsa: "Te piden un anticipo por una compra a alguien que no conoces.",
   ninguna: "Algo en el mensaje no cuadra.",
 };
+
+// Respaldo cuando la sugerencia de la IA viene vacía o trae datos de contacto.
+function sugerenciaFija(tipo: JuicioIa["tipo"], persona: string): string {
+  const fija: Record<JuicioIa["tipo"], string> = {
+    familiar_numero_nuevo: `Llama a ${persona} al número que ya tenías guardado, no al nuevo.`,
+    urgencia_presion: `No envíes con prisa: llama a ${persona} al número que ya tenías guardado.`,
+    premio_sorteo: "No pagues para recibir un premio: los premios de verdad no cobran por entregarse.",
+    falso_funcionario_o_banco: "Confirma por los canales oficiales de la entidad, no por este mensaje.",
+    inversion_milagrosa: "No envíes: nadie puede garantizar ganancias así. Consúltalo con alguien de confianza.",
+    romance: "No le mandes plata a alguien que no conoces en persona. Háblalo antes con alguien de confianza.",
+    empleo_o_cobro_anticipado: "Un trabajo de verdad no te cobra por empezar. Confirma con la empresa por sus canales oficiales.",
+    extorsion_amenaza: "No pagues. Habla con tu familia por los números de siempre y denuncia ante la policía.",
+    compra_falsa: "No mandes anticipos a quien no conoces; compra solo por canales que protejan tu plata.",
+    ninguna: `Habla con ${persona} por el número que ya conocías antes de enviar.`,
+  };
+  return fija[tipo];
+}
 
 export function nivelDe(puntaje: number): NivelRiesgo {
   return puntaje >= 70 ? "alto" : puntaje >= 35 ? "medio" : "bajo";
@@ -75,9 +92,12 @@ export async function evaluarRiesgo(
       const pesoIa = Math.round(juicio.probabilidad * 100);
       // La IA ya recibe los hechos de las reglas: sumarlos los contaría dos veces; las reglas quedan como piso.
       puntaje = Math.max(puntajeReglas, pesoIa);
-      const sugerencia = juicio.sugerencia || undefined;
+      const persona = quien(e);
+      const sugerenciaIa = juicio.sugerencia && !tieneContacto(juicio.sugerencia) ? juicio.sugerencia : undefined;
       if (pesoIa >= MIN_PESO_IA) {
-        const textos = juicio.senales.length ? juicio.senales : [TEXTO_TIPO[juicio.tipo]];
+        const propias = juicio.senales.filter((t) => !tieneContacto(t));
+        const textos = propias.length ? propias : [TEXTO_TIPO[juicio.tipo]];
+        const sugerencia = sugerenciaIa ?? sugerenciaFija(juicio.tipo, persona);
         textos.forEach((texto, i) =>
           hallazgos.push({ id: i ? `${juicio.tipo}_${i + 1}` : juicio.tipo, texto, peso: pesoIa, fuente: "ia", sugerencia }),
         );
@@ -89,7 +109,7 @@ export async function evaluarRiesgo(
           texto: "El mensaje trae órdenes escondidas para engañar a nuestra revisión. Eso lo hacen los estafadores.",
           peso: 95,
           fuente: "ia",
-          sugerencia: sugerencia ?? `No envíes. Llama a ${quien(e)} al número que ya tenías guardado.`,
+          sugerencia: sugerenciaIa ?? `No envíes. Llama a ${persona} al número que ya tenías guardado.`,
         });
       }
     } else {
