@@ -70,4 +70,4 @@ Si la cadena falla, el módulo de cadena tiene **modo simulado** y la UI lo dice
 - `GET /api/rutas?montoUsd=&destino=` · `GET /api/salud`.
 
 ## Variables de entorno
-`RED, USDC_DIRECCION, FACILITADOR_URL, TESORERIA_LLAVE, TESORERIA_DIRECCION, LLAVE_MAESTRA, OPENROUTER_API_KEY, LLM_MODELO, DATABASE_URL, DEMO_CARGA_USD (default 50), CADENA_MODO (real|simulado)`.
+`RED, USDC_DIRECCION, FACILITADOR_URL, TESORERIA_LLAVE, TESORERIA_DIRECCION, LLAVE_MAESTRA, OPENROUTER_API_KEY, LLM_MODELO, DATABASE_URL, DEMO_CARGA_USD (default 300), DEMO_ESCALA (default 0.01: cada US$1 mostrado viaja como US$0,01 de prueba; el faucet da 20 USDC cada 2 h), CADENA_MODO (real|simulado)`.
