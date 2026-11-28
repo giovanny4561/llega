@@ -3,7 +3,7 @@
 import Link from "next/link";
 import type { Envio } from "@/lib/tipos";
 import { Sello } from "../Escudo";
-import { dia, dinero, PAISES, telefonoLegible } from "../formato";
+import { dinero, limite, PAISES, telefonoLegible } from "../formato";
 import { IconoFlecha } from "../Iconos";
 import { DetalleTecnico } from "../Patas";
 import { Talon } from "../Talon";
@@ -75,7 +75,7 @@ export function Comprobante({ envio }: { envio: Envio }) {
           </div>
           <div>
             <dt className="text-sm text-tinta-2">Si nadie la cobra</dt>
-            <dd className="font-semibold">Vuelve a ti el {dia(envio.venceEn)}</dd>
+            <dd className="font-semibold">Vuelve a ti {limite(envio.venceEn)}</dd>
           </div>
         </dl>
 

@@ -6,7 +6,7 @@ import { cancelarEnvio, confirmarFamiliar, obtenerEnvio } from "@/lib/cliente";
 import type { Envio, EstadoEnvio as Estado } from "@/lib/tipos";
 import { estadoCorto } from "./enviar/Comprobante";
 import { Sello } from "./Escudo";
-import { dia, dinero, fecha } from "./formato";
+import { dinero, fecha, limite } from "./formato";
 import { DetalleTecnico, Recorrido } from "./Patas";
 import { mensajeDe } from "./sesion";
 import { Talon } from "./Talon";
@@ -29,7 +29,7 @@ function relato(e: Envio): { titulo: string; texto: string } {
         };
       return {
         titulo: `Esperando que ${n} cobre`,
-        texto: `La plata está guardada a su nombre. Si nadie la cobra antes del ${dia(e.venceEn)}, vuelve a ti.`,
+        texto: `La plata está guardada a su nombre. Si nadie la cobra para ${limite(e.venceEn)}, vuelve a ti.`,
       };
     case "reclamado":
       return { titulo: `${n} está cobrando`, texto: "Ya verificó su teléfono y eligió cómo recibir." };

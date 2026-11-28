@@ -55,6 +55,16 @@ export function dia(iso: string): string {
   return new Intl.DateTimeFormat("es-CO", { weekday: "long", day: "numeric", month: "long" }).format(new Date(iso));
 }
 
+/** Cuándo vence algo, dicho como lo diría una persona: «hoy a las 3:40 p. m.», «mañana a las…» o «el sábado, 5 de diciembre». */
+export function limite(iso: string, ahora: Date = new Date()): string {
+  const d = new Date(iso);
+  const clave = (x: Date) => new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit" }).format(x);
+  const manana = new Date(ahora.getTime() + 86_400_000);
+  if (clave(d) === clave(ahora)) return `hoy a las ${hora(iso)}`;
+  if (clave(d) === clave(manana)) return `mañana a las ${hora(iso)}`;
+  return `el ${dia(iso)}`;
+}
+
 /** Convierte lo que escribe la persona («150», «150,5», «1.200») al decimal que pide la API. */
 export function montoDesdeTexto(texto: string): string | null {
   const limpio = texto.replace(/\s|US\$|\$/g, "");

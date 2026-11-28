@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dinero, montoDesdeTexto, sinTildes, telefonoLegible } from "./formato";
+import { dinero, limite, montoDesdeTexto, sinTildes, telefonoLegible } from "./formato";
 
 describe("formato", () => {
   it("lee montos como los escribe la gente", () => {
@@ -27,5 +27,18 @@ describe("formato", () => {
 
   it("agrupa teléfonos", () => {
     expect(telefonoLegible("+584121234567")).toBe("+58 412 123 4567");
+  });
+});
+
+describe("limite", () => {
+  const ahora = new Date("2026-11-28T15:00:00Z");
+  it("dice «hoy a las…» cuando vence el mismo día", () => {
+    expect(limite("2026-11-28T17:00:00Z", ahora)).toMatch(/^hoy a las /);
+  });
+  it("dice «mañana a las…» cuando vence al día siguiente", () => {
+    expect(limite("2026-11-29T17:00:00Z", ahora)).toMatch(/^mañana a las /);
+  });
+  it("da la fecha completa cuando está lejos", () => {
+    expect(limite("2026-12-05T15:00:00Z", ahora)).toMatch(/^el .*diciembre/);
   });
 });
