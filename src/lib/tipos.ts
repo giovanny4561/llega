@@ -19,6 +19,8 @@ export interface ResultadoTransferencia {
   txHash?: `0x${string}`;
   enlace?: string; // explorador
   error?: string;
+  /** true si no se pudo confirmar en cadena: NO reintentar con un nuevo transferir() (firmaría otro nonce). */
+  incierto?: boolean;
   ms: number;
 }
 
