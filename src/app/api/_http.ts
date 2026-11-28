@@ -1,8 +1,9 @@
-import type { NextRequest } from "next/server";
+import { connection, type NextRequest } from "next/server";
 import type { ZodType } from "zod";
 import { obtenerDeps } from "@/lib/contenedor";
 import { ErrorLlega, type Deps } from "@/lib/envios/deps";
 import { codigoReclamo } from "@/lib/envios/esquemas";
+import { ipDe as ipDeEncabezados } from "@/lib/envios/peticion";
 import { usuarioDeSesion, type Contexto } from "@/lib/envios/servicio";
 
 export const COOKIE = "llega_sesion";
@@ -15,10 +16,7 @@ export const cookieSesion = {
   maxAge: 7 * 24 * 3600,
 };
 
-/** En Vercel el primer valor de x-forwarded-for lo pone la plataforma. */
-export function ipDe(req: NextRequest): string {
-  return req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "local";
-}
+export const ipDe = (req: NextRequest): string => ipDeEncabezados(req.headers);
 
 export async function sesion(req: NextRequest, d: Deps): Promise<Contexto> {
   const usuarioId = await usuarioDeSesion(d, req.cookies.get(COOKIE)?.value);
@@ -59,6 +57,8 @@ export function respuestaError(e: unknown): Response {
 export function manejar<C>(fn: (req: NextRequest, d: Deps, ctx: C) => Promise<Response>) {
   return async (req: NextRequest, ctx: C): Promise<Response> => {
     try {
+      // Toda ruta de la API es dinámica: sin esto Next la prerenderiza en el build (precios congelados, deps abiertas al compilar).
+      await connection();
       return await fn(req, await obtenerDeps(), ctx);
     } catch (e) {
       return respuestaError(e);

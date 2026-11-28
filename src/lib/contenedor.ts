@@ -19,19 +19,27 @@ function direccionTesoreria(cadena: Cadena): `0x${string}` {
   return getAddress(e.TESORERIA_DIRECCION || deLlave || "0x000000000000000000000000000000000000dEaD");
 }
 
-function config(cadena: Cadena): Config {
-  const e = process.env;
+/** Configuración desde el entorno; exportada para probarla. */
+export function configDesdeEntorno(cadena: Cadena, e: NodeJS.ProcessEnv = process.env): Config {
   let secreto = e.LLAVE_MAESTRA;
   if (!secreto) {
+    // En producción, el secreto de desarrollo dejaría derivar los OTP de cualquier envío.
+    if (e.NODE_ENV === "production") throw new Error("Falta LLAVE_MAESTRA en producción: sin ella no hay OTP ni sesiones seguras.");
     console.warn("[llega] Falta LLAVE_MAESTRA: el OTP y las sesiones usan un secreto de desarrollo.");
     secreto = "llega-solo-desarrollo";
   }
+  const demo = e.LLEGA_DEMO !== "0";
+  const minutos = Number(e.DEMO_VIGENCIA_MIN || 120);
   return {
-    demo: e.LLEGA_DEMO !== "0",
+    demo,
     cargaUsd: e.DEMO_CARGA_USD || "300",
     escala: e.DEMO_ESCALA || "0.01",
     secreto,
     tesoreria: direccionTesoreria(cadena),
+    // En demo la garantía dura poco: así la plata de prueba vuelve rápido a tesorería.
+    vigenciaMs: demo && minutos > 0 ? minutos * 60_000 : 7 * 24 * 3600_000,
+    topeGarantiasUsdc: e.DEMO_TOPE_GARANTIAS_USDC || "12",
+    iaDiaria: Number(e.DEMO_IA_DIARIA || 1500),
   };
 }
 
@@ -48,11 +56,11 @@ export function obtenerDeps(): Promise<Deps> {
     return {
       db,
       cadena,
-      riesgo: (e) => evaluarRiesgo(e),
+      riesgo: (e, o) => evaluarRiesgo(e, o?.sinIa ? { llm: null } : {}),
       rutas: compararRutas,
       rieles: { rielesDe, validarCuenta },
       reloj: () => new Date(),
-      config: config(cadena),
+      config: configDesdeEntorno(cadena),
     } satisfies Deps;
   })().catch((e) => {
     global.__llegaDeps = undefined;

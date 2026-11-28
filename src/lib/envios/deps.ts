@@ -19,12 +19,19 @@ export interface Config {
   /** Secreto para el hash del OTP y de las sesiones. */
   secreto: string;
   tesoreria: `0x${string}`;
+  /** Cuánto dura un envío en garantía antes de volver a María. */
+  vigenciaMs: number;
+  /** En demo: USDC máximos en garantías abiertas a la vez (la tesorería de prueba es chica). */
+  topeGarantiasUsdc: string;
+  /** En demo: revisiones con IA por día, para todo el sitio. */
+  iaDiaria: number;
 }
 
 export interface Deps {
   db: Db;
   cadena: Cadena;
-  riesgo: (e: EntradaRiesgo) => Promise<ResultadoRiesgo>;
+  /** `sinIa`: se acabó el cupo diario de IA; el escudo decide solo con reglas. */
+  riesgo: (e: EntradaRiesgo, opciones?: { sinIa?: boolean }) => Promise<ResultadoRiesgo>;
   rutas: (p: { montoUsd: string; destino: Pais }) => Promise<Comparativa>;
   rieles: {
     rielesDe(pais: Pais): Riel[];

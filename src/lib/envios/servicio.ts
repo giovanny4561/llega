@@ -7,7 +7,6 @@ import type {
   Destinatario,
   EntradaRiesgo,
   Envio,
-  EstadoEnvio,
   ReclamoPublico,
   ResultadoRiesgo,
   ResultadoTransferencia,
@@ -16,71 +15,78 @@ import type {
 } from "@/lib/tipos";
 import { aCentavos, deCentavos, ErrorLlega, montoCadena, usd, type Deps } from "./deps";
 import {
+  aMicro,
   asentar,
   custodia,
-  ejecutarPata,
+  deMicro,
+  esperadoEnCadena,
   pataExitosa,
   pataPublica,
   saldoCentavos,
   saldoDe,
   type FilaPata,
+  type PataNueva,
   type PataPublica,
 } from "./libro";
+import { ejecutar, mover, reservar, resolverPendientes, type FilaEnvio, type Reserva } from "./movimientos";
+
+export { puedePasar } from "./movimientos";
 
 // ---------- reglas ----------
 
 const COMISION = 1; // centavos: US$0,01 por envío
 const HORA = 3600_000;
-const VIGENCIA_MS = 7 * 24 * HORA;
+const DIA = 24 * HORA;
 const RETENCION_MS = 24 * HORA;
-const SESION_MS = 7 * 24 * HORA;
+const SESION_MS = 7 * DIA;
 const MAX_INTENTOS_OTP = 5;
+const VENTANA_OTP_MS = 15 * 60_000;
 
 export const LIMITES = {
   porEnvio: 50_000,
   mensual: 200_000, // ventana móvil de 30 días
   demoPorEnvio: 30_000,
-  demoEnviosDiaSesion: 10,
-  // Por IP más holgado que por sesión: el jurado puede compartir la misma red.
-  demoEnviosDiaIp: 60,
+  // Los cupos de demo van por IP (IPv6 agrupada por /64) y se cuentan de forma atómica.
+  demoEnviosDiaIp: 30,
   demoRevisionesDiaSesion: 40,
   demoRevisionesDiaIp: 200,
   demoSesionesDiaIp: 30,
 };
 
-const TRANSICIONES: Record<EstadoEnvio, EstadoEnvio[]> = {
-  revisado: ["frenado", "en_garantia", "devuelto"],
-  frenado: ["en_garantia"], // solo si María insiste con confirmación escrita
-  en_garantia: ["reclamado", "devuelto"],
-  reclamado: ["pagado", "guardado"],
-  pagado: [],
-  guardado: [],
-  devuelto: [],
-};
-
-export function puedePasar(de: EstadoEnvio, a: EstadoEnvio): boolean {
-  return TRANSICIONES[de].includes(a);
-}
-
-const CON_PLATA = "('en_garantia','reclamado','pagado','guardado')";
-
 const ERROR_CADENA = "No pudimos mover la plata en la red en este momento. Intenta de nuevo en un rato.";
 const ERROR_TESORERIA = "La demo se quedó sin dólares de prueba por ahora. Intenta de nuevo en un rato.";
 const ERROR_INCIERTO =
   "Estamos confirmando tu movimiento en la red. Revisa de nuevo en unos minutos; no se cobrará dos veces.";
+const ERROR_EN_CURSO = "Estamos moviendo esta plata en la red. Espera un momento y vuelve a revisar; no se cobrará dos veces.";
+const ERROR_OCUPADA = "La demo está ocupada: hay muchos envíos esperando que los cobren. Prueba en unos minutos.";
 
-/** Resultado de un paso que mueve plata: los errores de cadena se devuelven (lanzar desharía lo ya registrado). */
-interface Paso {
-  id: string;
-  error?: string;
-  incierto?: boolean;
+/** Un movimiento que no salió, en palabras simples. */
+function errorDe(r: ResultadoTransferencia, desdeTesoreria = false): ErrorLlega {
+  if (r.incierto) return new ErrorLlega(ERROR_INCIERTO, 503);
+  // Solo el mensaje exacto de falta de saldo: «Revisa el saldo…» (el del incierto) no es eso.
+  if (desdeTesoreria && /no hay saldo suficiente|insufficient/i.test(r.error ?? "")) return new ErrorLlega(ERROR_TESORERIA, 502);
+  return new ErrorLlega(r.error ?? ERROR_CADENA, 502);
 }
 
-const fallo = (id: string, r: ResultadoTransferencia): Paso => ({ id, error: r.error ?? ERROR_CADENA, incierto: !!r.incierto });
+/** Otra pata sobre la misma plata sigue abierta: recién empezada (en curso) o sin confirmar. */
+function errorOcupada(d: Deps, f: FilaPata): ErrorLlega {
+  const reciente = !f.nonce && d.reloj().getTime() - new Date(f.creado_en).getTime() < 2 * 60_000;
+  return reciente ? new ErrorLlega(ERROR_EN_CURSO, 409) : new ErrorLlega(ERROR_INCIERTO, 503);
+}
 
-function siFallo(p: Paso) {
-  if (p.error === undefined) return;
-  throw p.incierto ? new ErrorLlega(ERROR_INCIERTO, 503) : new ErrorLlega(p.error, 502);
+/** Fase (a) dentro de una transacción; (b) y (c) afuera. Devuelve undefined si no había nada que mover. */
+async function moverPlata(
+  d: Deps,
+  fase: (tx: Db) => Promise<Reserva | undefined>,
+  desdeTesoreria = false,
+): Promise<ResultadoTransferencia | undefined> {
+  const r = await d.db.transaccion(fase);
+  if (!r) return undefined;
+  if (r.tipo === "hecha") return r.fila.resultado;
+  if (r.tipo === "ocupada") throw errorOcupada(d, r.fila);
+  const res = await ejecutar(d, r);
+  if (!res.ok) throw errorDe(res, desdeTesoreria);
+  return res;
 }
 
 // ---------- filas ----------
@@ -89,29 +95,6 @@ interface FilaUsuario {
   id: string;
   nombre: string;
   historial: EntradaRiesgo["historial"];
-}
-
-interface FilaEnvio {
-  id: string;
-  codigo: string;
-  usuario_id: string;
-  destinatario: Destinatario;
-  destinatario_id: string | null;
-  monto: string;
-  comision: string;
-  estado: EstadoEnvio;
-  retencion: Retencion;
-  retencion_hasta: Date | null;
-  riesgo: ResultadoRiesgo;
-  comparativa: Comparativa;
-  garantia_dir: `0x${string}`;
-  garantia_llave_cifrada: string;
-  otp_hash: string;
-  otp_intentos: number;
-  telefono_verificado: boolean;
-  cobro: Cobro | null;
-  vence_en: Date;
-  creado_en: Date;
 }
 
 const billetera = (direccion: `0x${string}`, llaveCifrada: string): Billetera => ({ direccion, llaveCifrada });
@@ -132,48 +115,16 @@ async function bloquearEnvio(tx: Db, por: { id?: string; codigo?: string; usuari
   return e;
 }
 
-async function mover(tx: Db, d: Deps, e: FilaEnvio, a: EstadoEnvio): Promise<void> {
-  if (!puedePasar(e.estado, a)) throw new Error(`Transición no permitida: ${e.estado} → ${a}`);
-  const filas = await tx.query(
-    "update envios set estado = $3, ultimo_error = null, actualizado_en = $4::timestamptz where id = $1 and estado = $2 returning id",
-    [e.id, e.estado, a, d.reloj().toISOString()],
-  );
-  if (!filas.length) throw new Error(`El envío ${e.id} cambió de estado mientras se procesaba`);
-  e.estado = a;
-}
-
-async function anotarError(tx: Db, d: Deps, envioId: string, error?: string) {
-  await tx.query("update envios set ultimo_error = $2, actualizado_en = $3::timestamptz where id = $1", [
-    envioId,
-    error ?? "error desconocido",
-    d.reloj().toISOString(),
-  ]);
-}
-
-/**
- * Si al resolver una pata incierta resultó que la plata sí salió de la garantía, el estado se pone al día
- * con lo que pasó en la cadena (en la misma transacción), en vez de firmar otro movimiento.
- */
-async function ponerAlDia(tx: Db, d: Deps, e: FilaEnvio): Promise<void> {
-  if (e.estado !== "en_garantia") return;
-  const [p] = await tx.query<FilaPata & { cobro: Cobro | null }>(
-    "select * from patas where envio_id = $1 and ok and tipo in ('reclamo','pago_local','devolucion')",
-    [e.id],
-  );
-  if (!p) return;
-  if (p.tipo === "devolucion") return mover(tx, d, e, "devuelto");
-  await tx.query("update envios set cobro = $2::text::jsonb, destinatario_id = $3 where id = $1", [
-    e.id,
-    JSON.stringify(p.cobro),
-    p.tipo === "reclamo" ? p.cuenta_hacia.slice("destinatario:".length) : null,
-  ]);
-  await mover(tx, d, e, "reclamado");
-  await mover(tx, d, e, p.tipo === "reclamo" ? "guardado" : "pagado");
-}
-
 function retencionVigente(e: FilaEnvio, ahora: Date): Retencion {
   if (e.retencion === "24h" && e.retencion_hasta && new Date(e.retencion_hasta) <= ahora) return "ninguna";
   return e.retencion;
+}
+
+/** Lo que viajó en la garantía: las patas que la vacían mueven exactamente eso. */
+async function montoGarantia(tx: Db, envioId: string): Promise<string> {
+  const g = await pataExitosa(tx, "garantia", envioId);
+  if (!g) throw new Error(`El envío ${envioId} no tiene garantía`);
+  return g.monto_cadena;
 }
 
 // ---------- utilidades ----------
@@ -213,51 +164,67 @@ function nombreCorto(nombre: string): string {
 
 const iso = (f: Date | string) => new Date(f).toISOString();
 
-/** Centavos que este envío todavía tiene que sacar de la custodia de María (garantía pendiente + comisión). */
-async function faltaPorMover(tx: Db, envioId: string | undefined, centavos: number): Promise<number> {
-  const garantia = envioId ? await pataExitosa(tx, "garantia", envioId) : undefined;
-  return (garantia ? 0 : centavos) + COMISION;
-}
-
-// ---------- límites ----------
+// ---------- cupos y límites ----------
 
 async function contar(tx: Db, sql: string, params: unknown[]): Promise<number> {
   const [f] = await tx.query<{ n: number }>(sql, params);
   return Number(f.n);
 }
 
-async function verificarLimites(tx: Db, d: Deps, usuarioId: string, ip: string, centavos: number) {
-  const ahora = d.reloj();
+/**
+ * Cuenta y anota en la misma transacción, con un candado por clave: cien peticiones en paralelo
+ * no pueden pasar todas un cupo de treinta. Dentro de otra transacción, el candado dura hasta su commit.
+ */
+export async function consumirCupo(db: Db, d: Deps, clave: string, limite: number, ventanaMs: number): Promise<boolean> {
+  return db.transaccion(async (tx) => {
+    await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`cupo:${clave}`]);
+    const ahora = d.reloj();
+    const usados = await contar(tx, "select count(*)::int as n from cupos where clave = $1 and creado_en > $2::timestamptz", [
+      clave,
+      new Date(ahora.getTime() - ventanaMs).toISOString(),
+    ]);
+    if (usados >= limite) return false;
+    await tx.query("insert into cupos (clave, creado_en) values ($1, $2::timestamptz)", [clave, ahora.toISOString()]);
+    return true;
+  });
+}
+
+// Un envío «movió plata» si tiene su garantía hecha o en curso (los devueltos también cuentan).
+const MOVIO = `exists (select 1 from patas p where p.envio_id = envios.id and p.tipo = 'garantia' and (p.ok or p.incierto))`;
+
+async function verificarLimites(tx: Db, d: Deps, usuarioId: string, centavos: number) {
   if (centavos > LIMITES.porEnvio) throw new ErrorLlega(`Puedes enviar hasta ${usd(LIMITES.porEnvio)} por envío.`);
   if (d.config.demo && centavos > LIMITES.demoPorEnvio)
     throw new ErrorLlega(`En la demo puedes enviar hasta ${usd(LIMITES.demoPorEnvio)} por envío.`);
-
-  const hace30 = new Date(ahora.getTime() - 30 * 24 * HORA).toISOString();
   const [f] = await tx.query<{ s: string }>(
     `select coalesce(sum(monto), 0)::text as s from envios
-     where usuario_id = $1 and estado in ${CON_PLATA} and creado_en > $2::timestamptz`,
-    [usuarioId, hace30],
+     where usuario_id = $1 and estado <> 'devuelto' and ${MOVIO} and creado_en > $2::timestamptz`,
+    [usuarioId, new Date(d.reloj().getTime() - 30 * DIA).toISOString()],
   );
   const usado = Math.round(Number(f.s) * 100);
   if (usado + centavos > LIMITES.mensual)
     throw new ErrorLlega(
       `Con este envío pasarías el límite de ${usd(LIMITES.mensual)} en 30 días. Te quedan ${usd(Math.max(0, LIMITES.mensual - usado))}.`,
     );
+}
 
-  if (!d.config.demo) return;
-  const hace24 = new Date(ahora.getTime() - 24 * HORA).toISOString();
-  const deSesion = await contar(
-    tx,
-    `select count(*)::int as n from envios where usuario_id = $1 and estado in ${CON_PLATA} and creado_en > $2::timestamptz`,
-    [usuarioId, hace24],
+/** Saldo de María menos lo que ya está saliendo en garantías todavía sin confirmar. */
+async function saldoDisponible(tx: Db, usuarioId: string): Promise<number> {
+  const [r] = await tx.query<{ s: string; n: number }>(
+    `select coalesce(sum(p.monto), 0)::text as s, count(*)::int as n from patas p join envios e on e.id = p.envio_id
+     where e.usuario_id = $1 and p.tipo = 'garantia' and p.incierto and not p.ok`,
+    [usuarioId],
   );
-  const deIp = await contar(
-    tx,
-    `select count(*)::int as n from envios where ip = $1 and estado in ${CON_PLATA} and creado_en > $2::timestamptz`,
-    [ip, hace24],
+  return (await saldoDe(tx, `remitente:${usuarioId}`)) - Math.round(Number(r.s) * 100) - Number(r.n) * COMISION;
+}
+
+/** USDC de prueba que hoy están afuera, en garantías abiertas. */
+async function enGarantias(tx: Db): Promise<bigint> {
+  const [f] = await tx.query<{ s: string }>(
+    `select coalesce(sum(p.monto_cadena), 0)::text as s from patas p join envios e on e.id = p.envio_id
+     where p.tipo = 'garantia' and (p.ok or p.incierto) and e.estado in ('revisado','frenado','en_garantia')`,
   );
-  if (deSesion >= LIMITES.demoEnviosDiaSesion || deIp >= LIMITES.demoEnviosDiaIp)
-    throw new ErrorLlega("Llegaste al máximo de envíos de prueba por hoy. Vuelve mañana.", 429);
+  return aMicro(f.s);
 }
 
 // ---------- sesión demo ----------
@@ -297,20 +264,13 @@ export async function crearSesionDemo(d: Deps, ctx: { ip: string; token?: string
   let usuarioId = await usuarioDeSesion(d, token);
 
   if (!usuarioId) {
-    if (d.config.demo) {
-      const n = await contar(
-        d.db,
-        "select count(*)::int as n from sesiones where ip = $1 and creado_en > $2::timestamptz",
-        [ctx.ip, new Date(ahora.getTime() - 24 * HORA).toISOString()],
-      );
-      if (n >= LIMITES.demoSesionesDiaIp)
-        throw new ErrorLlega("Ya se crearon muchas sesiones de prueba desde tu red hoy. Vuelve mañana.", 429);
-    }
+    if (d.config.demo && !(await consumirCupo(d.db, d, `sesion:${ctx.ip}`, LIMITES.demoSesionesDiaIp, DIA)))
+      throw new ErrorLlega("Ya se crearon muchas sesiones de prueba desde tu red hoy. Vuelve mañana.", 429);
     const uid = randomUUID();
     token = randomBytes(32).toString("base64url");
     const historial = HISTORIAL_DEMO.map(({ dias, ...h }) => ({
       ...h,
-      fecha: new Date(ahora.getTime() - dias * 24 * HORA).toISOString(),
+      fecha: new Date(ahora.getTime() - dias * DIA).toISOString(),
     }));
     await d.db.transaccion(async (tx) => {
       await tx.query(
@@ -332,11 +292,7 @@ export async function crearSesionDemo(d: Deps, ctx: { ip: string; token?: string
   }
 
   const u = await usuario(d.db, usuarioId);
-  return {
-    token: token!,
-    usuario: { nombre: u.nombre },
-    saldoUsd: deCentavos(await saldoDe(d.db, `remitente:${u.id}`)),
-  };
+  return { token: token!, usuario: { nombre: u.nombre }, saldoUsd: deCentavos(await saldoDe(d.db, `remitente:${u.id}`)) };
 }
 
 // ---------- revisar ----------
@@ -352,27 +308,21 @@ export async function revisar(d: Deps, ctx: { usuarioId: string; ip: string }, i
   if (centavos <= 0) throw new ErrorLlega("El monto debe ser mayor que cero.");
   const montoUsd = deCentavos(centavos);
   const u = await usuario(d.db, ctx.usuarioId);
-  await verificarLimites(d.db, d, u.id, ctx.ip, centavos);
+  await verificarLimites(d.db, d, u.id, centavos);
 
+  let sinIa = false;
   if (d.config.demo) {
-    const hace24 = new Date(d.reloj().getTime() - 24 * HORA).toISOString();
-    const deSesion = await contar(
-      d.db,
-      "select count(*)::int as n from revisiones where usuario_id = $1 and creado_en > $2::timestamptz",
-      [u.id, hace24],
-    );
-    const deIp = await contar(
-      d.db,
-      "select count(*)::int as n from revisiones where ip = $1 and creado_en > $2::timestamptz",
-      [ctx.ip, hace24],
-    );
-    if (deSesion >= LIMITES.demoRevisionesDiaSesion || deIp >= LIMITES.demoRevisionesDiaIp)
-      throw new ErrorLlega("Llegaste al máximo de revisiones de prueba por hoy. Vuelve mañana.", 429);
+    const pasa =
+      (await consumirCupo(d.db, d, `revision:${u.id}`, LIMITES.demoRevisionesDiaSesion, DIA)) &&
+      (await consumirCupo(d.db, d, `revision:${ctx.ip}`, LIMITES.demoRevisionesDiaIp, DIA));
+    if (!pasa) throw new ErrorLlega("Llegaste al máximo de revisiones de prueba por hoy. Vuelve mañana.", 429);
+    // El cupo de IA se reserva antes de llamarla; sin cupo, el escudo decide solo con reglas.
+    if (inp.mensaje?.trim()) sinIa = !(await consumirCupo(d.db, d, "ia", d.config.iaDiaria, DIA));
   }
 
   const previos = await d.db.query<{ destinatario: Destinatario; monto: string; creado_en: Date }>(
     `select destinatario, monto::text as monto, creado_en from envios
-     where usuario_id = $1 and estado in ${CON_PLATA} order by creado_en desc limit 20`,
+     where usuario_id = $1 and estado in ('en_garantia','reclamado','pagado','guardado') order by creado_en desc limit 20`,
     [u.id],
   );
   // nombre y relación van de más: le permiten al escudo notar «mismo familiar, número distinto».
@@ -397,7 +347,7 @@ export async function revisar(d: Deps, ctx: { usuarioId: string; ip: string }, i
   let riesgo: ResultadoRiesgo, comparativa: Comparativa;
   try {
     [riesgo, comparativa] = await Promise.all([
-      d.riesgo(entrada),
+      d.riesgo(entrada, { sinIa }),
       d.rutas({ montoUsd, destino: inp.destinatario.pais }),
     ]);
   } catch (e) {
@@ -422,7 +372,7 @@ export async function revisar(d: Deps, ctx: { usuarioId: string; ip: string }, i
   return { revisionId, riesgo, comparativa };
 }
 
-// ---------- confirmar (mueve a garantía + comisión) ----------
+// ---------- confirmar: una sola pata, de tesorería a la garantía ----------
 
 export interface Contexto {
   usuarioId: string;
@@ -435,163 +385,127 @@ export async function confirmar(
   ctx: Contexto,
   inp: { revisionId: string; insistir?: boolean; confirmacionTexto?: string },
 ): Promise<Envio> {
-  const res = await d.db.transaccion(async (tx): Promise<Paso> => {
-    // Bloquear a María serializa sus envíos: el saldo y los límites no se pueden saltar en paralelo.
-    const u = await usuario(tx, ctx.usuarioId, true);
-    const [rev] = await tx.query<{ id: string; entrada: EntradaRevision; riesgo: ResultadoRiesgo; comparativa: Comparativa }>(
-      "select * from revisiones where id = $1 and usuario_id = $2",
-      [inp.revisionId, u.id],
-    );
-    if (!rev) throw new ErrorLlega("No encontramos esa revisión. Revisa el envío de nuevo.", 404);
+  const [previo] = await d.db.query<{ id: string }>("select id from envios where revision_id = $1", [inp.revisionId]);
+  if (previo) await resolverPendientes(d, { envioId: previo.id });
 
-    const decision = rev.riesgo.accion === "frenar" ? (inp.insistir ? "insistir" : "frenar") : rev.riesgo.accion;
-    const texto = inp.confirmacionTexto?.trim();
-    if (decision === "insistir" && !texto)
-      throw new ErrorLlega("Para seguir con este envío, escribe con tus palabras que entiendes el riesgo.");
+  let envioId = "";
+  await moverPlata(
+    d,
+    async (tx) => {
+      // Bloquear a María serializa sus envíos: el saldo y los límites no se pueden saltar en paralelo.
+      const u = await usuario(tx, ctx.usuarioId, true);
+      const [rev] = await tx.query<{ id: string; entrada: EntradaRevision; riesgo: ResultadoRiesgo; comparativa: Comparativa }>(
+        "select * from revisiones where id = $1 and usuario_id = $2",
+        [inp.revisionId, u.id],
+      );
+      if (!rev) throw new ErrorLlega("No encontramos esa revisión. Revisa el envío de nuevo.", 404);
 
-    let [e] = await tx.query<FilaEnvio>("select * from envios where revision_id = $1 for update", [rev.id]);
-    // Idempotente: repetir la confirmación devuelve el mismo envío sin mover plata otra vez.
-    if (e && e.estado !== "revisado" && !(e.estado === "frenado" && decision === "insistir")) return { id: e.id };
+      const decision = rev.riesgo.accion === "frenar" ? (inp.insistir ? "insistir" : "frenar") : rev.riesgo.accion;
+      const texto = inp.confirmacionTexto?.trim();
+      if (decision === "insistir" && !texto)
+        throw new ErrorLlega("Para seguir con este envío, escribe con tus palabras que entiendes el riesgo.");
 
-    const centavos = aCentavos(rev.entrada.montoUsd);
-    if (decision !== "frenar") {
-      await verificarLimites(tx, d, u.id, ctx.ip, centavos);
-      const necesita = await faltaPorMover(tx, e?.id, centavos);
-      const saldo = await saldoDe(tx, `remitente:${u.id}`);
-      if (saldo < necesita)
-        throw new ErrorLlega(
-          `No te alcanza el saldo: tienes ${usd(saldo)} y este envío necesita ${usd(necesita)} (incluye la comisión de ${usd(COMISION)}).`,
+      let [e] = await tx.query<FilaEnvio>("select * from envios where revision_id = $1 for update", [rev.id]);
+      if (e) envioId = e.id;
+      // Idempotente: repetir la confirmación devuelve el mismo envío sin mover plata otra vez.
+      if (e && e.estado !== "revisado" && !(e.estado === "frenado" && decision === "insistir")) return undefined;
+      if (e) {
+        const [pendiente] = await tx.query<FilaPata>("select * from patas where envio_id = $1 and incierto and not ok", [e.id]);
+        if (pendiente) throw errorOcupada(d, pendiente);
+      }
+
+      const centavos = aCentavos(rev.entrada.montoUsd);
+      if (decision !== "frenar") {
+        await verificarLimites(tx, d, u.id, centavos);
+        const necesita = centavos + COMISION;
+        const saldo = await saldoDisponible(tx, u.id);
+        if (saldo < necesita)
+          throw new ErrorLlega(
+            `No te alcanza el saldo: tienes ${usd(saldo)} y este envío necesita ${usd(necesita)} (incluye la comisión de ${usd(COMISION)}).`,
+          );
+      }
+
+      const ahora = d.reloj();
+      if (!e) {
+        const id = randomUUID();
+        // La billetera de garantía y su llave quedan guardadas ANTES de que llegue plata.
+        const g = d.cadena.crearBilletera();
+        [e] = await tx.query<FilaEnvio>(
+          `insert into envios (id, codigo, usuario_id, revision_id, ip, destinatario, monto, comision, estado, retencion,
+             riesgo, comparativa, garantia_dir, garantia_llave_cifrada, otp_hash, vence_en, creado_en, actualizado_en)
+           values ($1, $2, $3, $4, $5, $6::text::jsonb, $7::numeric, $8::numeric, 'revisado', 'ninguna',
+             $9::text::jsonb, $10::text::jsonb, $11, $12, $13, $14::timestamptz, $15::timestamptz, $15::timestamptz)
+           returning *`,
+          [
+            id,
+            codigoReclamo(),
+            u.id,
+            rev.id,
+            ctx.ip,
+            JSON.stringify(rev.entrada.destinatario),
+            deCentavos(centavos),
+            deCentavos(COMISION),
+            JSON.stringify(rev.riesgo),
+            JSON.stringify(rev.comparativa),
+            g.direccion,
+            g.llaveCifrada,
+            hashOtp(d, id, otpDe(d, id)),
+            new Date(ahora.getTime() + d.config.vigenciaMs).toISOString(),
+            ahora.toISOString(),
+          ],
         );
-    }
+        envioId = e.id;
+      }
+      if (decision === "frenar") {
+        if (e.estado === "revisado") await mover(tx, d, e, "frenado");
+        return undefined;
+      }
 
-    const ahora = d.reloj();
-    if (!e) {
-      const id = randomUUID();
-      const g = d.cadena.crearBilletera();
-      const codigo = codigoReclamo();
-      [e] = await tx.query<FilaEnvio>(
-        `insert into envios (id, codigo, usuario_id, revision_id, ip, destinatario, monto, comision, estado, retencion,
-           riesgo, comparativa, garantia_dir, garantia_llave_cifrada, otp_hash, vence_en, creado_en, actualizado_en)
-         values ($1, $2, $3, $4, $5, $6::text::jsonb, $7::numeric, $8::numeric, 'revisado', 'ninguna',
-           $9::text::jsonb, $10::text::jsonb, $11, $12, $13, $14::timestamptz, $15::timestamptz, $15::timestamptz)
-         returning *`,
+      const pata: PataNueva = {
+        tipo: "garantia",
+        envioId: e.id,
+        centavos,
+        origen: "tesoreria",
+        desde: d.config.tesoreria,
+        hacia: e.garantia_dir,
+        cuentaDesde: custodia(`remitente:${u.id}`),
+        cuentaHacia: `garantia:${e.id}`,
+      };
+      if (d.config.demo) {
+        // La tesorería de prueba es chica: con muchas garantías abiertas, la demo espera a que se cobren.
+        await tx.query("select pg_advisory_xact_lock(hashtext('tope:garantias'))");
+        const despues = (await enGarantias(tx)) + aMicro(montoCadena(centavos, d.config.escala));
+        if (despues > aMicro(d.config.topeGarantiasUsdc)) throw new ErrorLlega(ERROR_OCUPADA, 503);
+        const primera = !(await tx.query("select 1 from patas where envio_id = $1 and tipo = 'garantia'", [e.id])).length;
+        if (primera && !(await consumirCupo(tx, d, `envio:${ctx.ip}`, LIMITES.demoEnviosDiaIp, DIA)))
+          throw new ErrorLlega("Llegaste al máximo de envíos de prueba por hoy desde esta red. Vuelve mañana.", 429);
+      }
+      // Qué retención le toca queda escrito antes de mover: si la pata se confirma después, ya se sabe.
+      await tx.query(
+        `update envios set retencion = $2, retencion_hasta = $3::timestamptz, confirmacion_texto = $4 where id = $1`,
         [
-          id,
-          codigo,
-          u.id,
-          rev.id,
-          ctx.ip,
-          JSON.stringify(rev.entrada.destinatario),
-          deCentavos(centavos),
-          deCentavos(COMISION),
-          JSON.stringify(rev.riesgo),
-          JSON.stringify(rev.comparativa),
-          g.direccion,
-          g.llaveCifrada,
-          hashOtp(d, id, otpDe(d, id)),
-          new Date(ahora.getTime() + VIGENCIA_MS).toISOString(),
-          ahora.toISOString(),
+          e.id,
+          decision === "retener" ? "confirmar_familiar" : decision === "insistir" ? "24h" : "ninguna",
+          decision === "insistir" ? new Date(ahora.getTime() + RETENCION_MS).toISOString() : null,
+          decision === "insistir" ? texto : null,
         ],
       );
-    }
-    if (decision === "frenar") {
-      await mover(tx, d, e, "frenado");
-      return { id: e.id };
-    }
-
-    // Un solo movimiento en cadena: de tesorería (que custodia la plata de María) a la garantía del envío.
-    const garantia = await ejecutarPata(tx, d, {
-      tipo: "garantia",
-      envioId: e.id,
-      centavos,
-      origen: "tesoreria",
-      desde: d.config.tesoreria,
-      hacia: e.garantia_dir,
-      cuentaDesde: custodia(`remitente:${u.id}`),
-      cuentaHacia: `garantia:${e.id}`,
-    });
-    if (!garantia.ok) {
-      await anotarError(tx, d, e.id, garantia.error);
-      // Si a tesorería se le acabó el USDC de prueba, decirlo tal cual (no es culpa del saldo de María).
-      return /saldo|insufficient|balance/i.test(garantia.error ?? "") && !garantia.incierto
-        ? { id: e.id, error: ERROR_TESORERIA }
-        : fallo(e.id, garantia);
-    }
-    // La comisión no viaja por la cadena: se cobra en el libro, en la misma transacción que suelta el envío.
-    await asentar(tx, d, {
-      concepto: `comision:${e.id}`,
-      monto: deCentavos(COMISION),
-      desde: custodia(`remitente:${u.id}`),
-      hacia: "comisiones",
-    });
-
-    const retencion: Retencion =
-      decision === "retener" ? "confirmar_familiar" : decision === "insistir" ? "24h" : "ninguna";
-    await tx.query(
-      `update envios set retencion = $2, retencion_hasta = $3::timestamptz, confirmacion_texto = $4, vence_en = $5::timestamptz
-       where id = $1`,
-      [
-        e.id,
-        retencion,
-        retencion === "24h" ? new Date(ahora.getTime() + RETENCION_MS).toISOString() : null,
-        decision === "insistir" ? texto : null,
-        new Date(ahora.getTime() + VIGENCIA_MS).toISOString(),
-      ],
-    );
-    await mover(tx, d, e, "en_garantia");
-    return { id: e.id };
-  });
-
-  siFallo(res);
-  return obtenerEnvio(d, ctx, res.id);
-}
-
-// ---------- devolución y vencimiento perezoso ----------
-
-/** Devuelve la garantía a la custodia de María (en cadena, a tesorería). Requiere la fila bloqueada. No lanza después de mover plata. */
-async function devolver(tx: Db, d: Deps, e: FilaEnvio): Promise<Paso> {
-  const r = await ejecutarPata(tx, d, {
-    tipo: "devolucion",
-    envioId: e.id,
-    centavos: aCentavos(e.monto),
-    origen: billetera(e.garantia_dir, e.garantia_llave_cifrada),
-    desde: e.garantia_dir,
-    hacia: d.config.tesoreria,
-    cuentaDesde: `garantia:${e.id}`,
-    cuentaHacia: custodia(`remitente:${e.usuario_id}`),
-  });
-  if (!r.ok) {
-    await anotarError(tx, d, e.id, r.error);
-    await ponerAlDia(tx, d, e);
-    return fallo(e.id, r);
-  }
-  await mover(tx, d, e, "devuelto");
-  return { id: e.id };
-}
-
-/** Si el envío pasó 7 días en garantía sin reclamo, la plata vuelve a María al primer intento de leerlo. */
-async function vencerSiToca(d: Deps, por: { id?: string; codigo?: string }): Promise<Paso | undefined> {
-  const [f] = await d.db.query<{ id: string; estado: EstadoEnvio; vence_en: Date }>(
-    por.id ? "select id, estado, vence_en from envios where id = $1" : "select id, estado, vence_en from envios where codigo = $1",
-    [por.id ?? por.codigo],
+      return reservar(tx, d, pata);
+    },
+    true,
   );
-  if (!f || f.estado !== "en_garantia" || new Date(f.vence_en) > d.reloj()) return;
-  return d.db.transaccion(async (tx) => {
-    const [e] = await tx.query<FilaEnvio>("select * from envios where id = $1 for update", [f.id]);
-    if (e.estado === "en_garantia" && new Date(e.vence_en) <= d.reloj()) return devolver(tx, d, e);
-  });
+  return obtenerEnvio(d, ctx, envioId);
 }
 
-// ---------- lecturas para María ----------
+// ---------- lecturas para María (no mueven plata: el vencimiento lo hace el barrido) ----------
 
 async function presentar(tx: Db, d: Deps, e: FilaEnvio, origen: string): Promise<Envio> {
   const patas = await tx.query<FilaPata>("select * from patas where envio_id = $1 order by orden", [e.id]);
-  const retencion = retencionVigente(e, d.reloj());
   return {
     id: e.id,
     codigo: e.codigo,
     estado: e.estado,
-    retencion,
+    retencion: retencionVigente(e, d.reloj()),
     retencionHasta: e.retencion === "24h" && e.retencion_hasta ? iso(e.retencion_hasta) : undefined,
     montoUsd: e.monto,
     comisionUsd: e.comision,
@@ -609,19 +523,16 @@ async function presentar(tx: Db, d: Deps, e: FilaEnvio, origen: string): Promise
 }
 
 export async function obtenerEnvio(d: Deps, ctx: { usuarioId: string; origen: string }, id: string): Promise<Envio> {
-  await vencerSiToca(d, { id });
   const [e] = await d.db.query<FilaEnvio>("select * from envios where id = $1 and usuario_id = $2", [id, ctx.usuarioId]);
   if (!e) throw new ErrorLlega("No encontramos ese envío.", 404);
   return presentar(d.db, d, e, ctx.origen);
 }
 
 export async function confirmarFamiliar(d: Deps, ctx: Contexto, id: string): Promise<Envio> {
-  await vencerSiToca(d, { id });
   await d.db.transaccion(async (tx) => {
     const e = await bloquearEnvio(tx, { id, usuarioId: ctx.usuarioId });
     if (e.estado !== "en_garantia") throw new ErrorLlega("Este envío ya no está en garantía.", 409);
-    if (e.retencion === "24h")
-      throw new ErrorLlega("Esta retención es de 24 horas por seguridad y se levanta sola.", 409);
+    if (e.retencion === "24h") throw new ErrorLlega("Esta retención es de 24 horas por seguridad y se levanta sola.", 409);
     if (e.retencion === "confirmar_familiar")
       await tx.query("update envios set retencion = 'ninguna', actualizado_en = $2::timestamptz where id = $1", [
         id,
@@ -631,19 +542,37 @@ export async function confirmarFamiliar(d: Deps, ctx: Contexto, id: string): Pro
   return obtenerEnvio(d, ctx, id);
 }
 
+// ---------- devolución ----------
+
+/** Fase (a) de la devolución: de la garantía a tesorería; en el libro, de vuelta a la custodia de María. */
+async function reservarDevolucion(tx: Db, d: Deps, e: FilaEnvio): Promise<Reserva> {
+  return reservar(tx, d, {
+    tipo: "devolucion",
+    envioId: e.id,
+    centavos: aCentavos(e.monto),
+    montoCadena: await montoGarantia(tx, e.id),
+    origen: billetera(e.garantia_dir, e.garantia_llave_cifrada),
+    desde: e.garantia_dir,
+    hacia: d.config.tesoreria,
+    cuentaDesde: `garantia:${e.id}`,
+    cuentaHacia: custodia(`remitente:${e.usuario_id}`),
+  });
+}
+
 export async function cancelar(d: Deps, ctx: Contexto, id: string): Promise<Envio> {
-  await vencerSiToca(d, { id });
-  const res = await d.db.transaccion(async (tx): Promise<Paso> => {
+  // Una garantía que quedó sin confirmar se resuelve antes de decir «no hay nada que devolver».
+  await resolverPendientes(d, { envioId: id });
+  await moverPlata(d, async (tx) => {
     const e = await bloquearEnvio(tx, { id, usuarioId: ctx.usuarioId });
-    if (e.estado === "devuelto") return { id };
+    if (e.estado === "devuelto") return undefined;
     if (e.estado === "reclamado" || e.estado === "pagado" || e.estado === "guardado")
       throw new ErrorLlega(`${e.destinatario.nombre} ya reclamó esta plata; ya no se puede cancelar.`, 409);
-    const enGarantia =
-      e.estado === "en_garantia" || (e.estado === "revisado" && (await pataExitosa(tx, "garantia", id)));
-    if (!enGarantia) throw new ErrorLlega("Este envío no tiene plata en garantía; no hay nada que devolver.", 409);
-    return devolver(tx, d, e);
+    const [pendiente] = await tx.query<FilaPata>("select * from patas where envio_id = $1 and incierto and not ok", [id]);
+    if (pendiente) throw errorOcupada(d, pendiente);
+    if (e.estado !== "en_garantia")
+      throw new ErrorLlega("Este envío no tiene plata en garantía; no hay nada que devolver.", 409);
+    return reservarDevolucion(tx, d, e);
   });
-  siFallo(res);
   return obtenerEnvio(d, ctx, id);
 }
 
@@ -682,37 +611,45 @@ async function vistaReclamo(tx: Db, d: Deps, e: FilaEnvio): Promise<ReclamoVista
 }
 
 export async function reclamoPublico(d: Deps, codigo: string): Promise<ReclamoVista> {
-  await vencerSiToca(d, { codigo });
   const [e] = await d.db.query<FilaEnvio>("select * from envios where codigo = $1", [codigo]);
   if (!e || e.estado === "revisado" || e.estado === "frenado")
     throw new ErrorLlega("Este link no existe o ya no está activo.", 404);
   return vistaReclamo(d.db, d, e);
 }
 
+/** 5 intentos cada 15 minutos: frena la fuerza bruta sin dejar a Carmen bloqueada para siempre. */
 export async function verificarOtp(d: Deps, codigo: string, otp: string): Promise<ReclamoVista> {
   if (!/^\d{6}$/.test(otp)) throw new ErrorLlega("El código tiene 6 dígitos.");
-  await vencerSiToca(d, { codigo });
   const res = await d.db.transaccion(async (tx) => {
     const e = await bloquearEnvio(tx, { codigo });
     if (e.telefono_verificado) return { quedan: -1 };
-    if (e.otp_intentos >= MAX_INTENTOS_OTP)
-      throw new ErrorLlega("Hiciste demasiados intentos con el código. Pídele a quien te envió que te contacte.", 429);
+    const ahora = d.reloj();
+    const ventanaNueva =
+      !e.otp_ventana_desde || ahora.getTime() - new Date(e.otp_ventana_desde).getTime() >= VENTANA_OTP_MS;
+    const intentos = ventanaNueva ? 0 : e.otp_intentos;
+    if (intentos >= MAX_INTENTOS_OTP)
+      throw new ErrorLlega("Hiciste demasiados intentos con el código. Espera 15 minutos y vuelve a intentarlo.", 429);
     const esperado = Buffer.from(e.otp_hash, "hex");
     const dado = Buffer.from(hashOtp(d, e.id, otp), "hex");
     if (!timingSafeEqual(esperado, dado)) {
       // El intento fallido se guarda (no se lanza aquí: lanzar desharía el conteo).
-      await tx.query("update envios set otp_intentos = otp_intentos + 1 where id = $1", [e.id]);
-      return { quedan: MAX_INTENTOS_OTP - e.otp_intentos - 1 };
+      await tx.query("update envios set otp_intentos = $2, otp_ventana_desde = $3::timestamptz where id = $1", [
+        e.id,
+        intentos + 1,
+        ventanaNueva ? ahora.toISOString() : iso(e.otp_ventana_desde!),
+      ]);
+      return { quedan: MAX_INTENTOS_OTP - intentos - 1 };
     }
     await tx.query("update envios set telefono_verificado = true, actualizado_en = $2::timestamptz where id = $1", [
       e.id,
-      d.reloj().toISOString(),
+      ahora.toISOString(),
     ]);
     return { quedan: -1 };
   });
   if (res.quedan > 0)
     throw new ErrorLlega(`El código no coincide. Te quedan ${res.quedan} ${res.quedan === 1 ? "intento" : "intentos"}.`);
-  if (res.quedan === 0) throw new ErrorLlega("El código no coincide y ya no quedan intentos.", 429);
+  if (res.quedan === 0)
+    throw new ErrorLlega("El código no coincide y ya no quedan intentos por ahora. Espera 15 minutos.", 429);
   return reclamoPublico(d, codigo);
 }
 
@@ -722,36 +659,41 @@ export interface EntradaCobro {
   cuenta?: Record<string, string>;
 }
 
+/**
+ * Un solo movimiento por cobro, siempre desde la garantía: en dólares va a la billetera de Carmen;
+ * en moneda local la rampa (simulada) compra los USDC y la plata vuelve a tesorería.
+ */
 export async function cobrar(
   d: Deps,
   codigo: string,
   inp: EntradaCobro,
 ): Promise<{ reclamo: ReclamoVista; cobro: Cobro; patas: PataPublica[] }> {
-  await vencerSiToca(d, { codigo });
-  const res = await d.db.transaccion(async (tx): Promise<Paso> => {
+  const [previo] = await d.db.query<{ id: string }>("select id from envios where codigo = $1", [codigo]);
+  if (previo) await resolverPendientes(d, { envioId: previo.id });
+
+  let envioId = "";
+  await moverPlata(d, async (tx) => {
     const e = await bloquearEnvio(tx, { codigo });
+    envioId = e.id;
     const remitente = nombreCorto((await usuario(tx, e.usuario_id)).nombre);
 
     // Idempotente: un segundo toque con el mismo modo devuelve el mismo cobro, sin mover plata.
     if (e.estado === "pagado" || e.estado === "guardado") {
-      if (e.cobro?.modo === inp.modo) return { id: e.id };
+      if (e.cobro?.modo === inp.modo) return undefined;
       throw new ErrorLlega("Esta plata ya fue cobrada.", 409);
     }
     if (e.estado === "devuelto") throw new ErrorLlega(`Esta plata ya volvió a ${remitente}.`, 409);
     if (!e.telefono_verificado) throw new ErrorLlega("Primero verifica tu teléfono con el código.", 403);
-    if (e.estado === "en_garantia") {
-      const ahora = d.reloj();
-      if (new Date(e.vence_en) <= ahora) throw new ErrorLlega("Este envío venció y la plata vuelve a quien te la mandó.", 409);
-      if (retencionVigente(e, ahora) !== "ninguna")
-        throw new ErrorLlega("Esta plata todavía está retenida por seguridad.", 409);
-    }
+    const ahora = d.reloj();
+    if (new Date(e.vence_en) <= ahora) throw new ErrorLlega("Este envío venció y la plata vuelve a quien te la mandó.", 409);
+    if (retencionVigente(e, ahora) !== "ninguna") throw new ErrorLlega("Esta plata todavía está retenida por seguridad.", 409);
 
     let cobro: Cobro;
     if (inp.modo === "local") {
       const riel = d.rieles.rielesDe(e.destinatario.pais).find((r) => r.id === inp.riel);
       if (!riel) throw new ErrorLlega("Ese medio de cobro no está disponible en tu país.");
       const v = d.rieles.validarCuenta(riel.id, inp.cuenta ?? {});
-      if (!v.ok) throw new ErrorLlega(v.problemas.join(" ") || "Revisa los datos de tu cuenta.");
+      if (!v.ok) throw new ErrorLlega(v.problemas.join(" ") || "Revisa los datos de tu cuenta.", 400, v.problemas);
       const local = e.comparativa.opciones.find((o) => o.id === "llega_local");
       cobro = {
         modo: "local",
@@ -763,26 +705,19 @@ export async function cobrar(
       cobro = { modo: "dolares", recibe: { monto: e.monto, moneda: "USD" } };
     }
 
-    // Un solo movimiento en cadena por cobro, siempre desde la garantía:
-    // en dólares va a la billetera de Carmen; en moneda local la rampa (simulada) compra los USDC desde tesorería.
-    const centavos = aCentavos(e.monto);
-    let destinatarioId: string | null = null;
     let hacia: `0x${string}` = d.config.tesoreria;
     let cuentaHacia = "tesoreria";
     if (inp.modo === "dolares") {
-      destinatarioId = e.destinatario_id ?? (await destinatarioDe(tx, d, e.destinatario.telefono));
-      // Bloqueo: el barrido no puede tocar la billetera de Carmen mientras cobra.
-      const [dest] = await tx.query<{ billetera_dir: `0x${string}` }>(
-        "select billetera_dir from destinatarios where id = $1 for update",
-        [destinatarioId],
-      );
+      // La billetera de Carmen (y su llave) queda guardada ANTES de que llegue plata.
+      const dest = await destinatarioDe(tx, d, e.usuario_id, e.destinatario.telefono);
       hacia = dest.billetera_dir;
-      cuentaHacia = `destinatario:${destinatarioId}`;
+      cuentaHacia = `destinatario:${dest.id}`;
     }
-    const r = await ejecutarPata(tx, d, {
+    return reservar(tx, d, {
       tipo: inp.modo === "dolares" ? "reclamo" : "pago_local",
       envioId: e.id,
-      centavos,
+      centavos: aCentavos(e.monto),
+      montoCadena: await montoGarantia(tx, e.id),
       origen: billetera(e.garantia_dir, e.garantia_llave_cifrada),
       desde: e.garantia_dir,
       hacia,
@@ -790,123 +725,144 @@ export async function cobrar(
       cuentaHacia,
       cobro,
     });
-    if (!r.ok) {
-      await anotarError(tx, d, e.id, r.error);
-      await ponerAlDia(tx, d, e);
-      return fallo(e.id, r);
-    }
-    await tx.query(
-      "update envios set cobro = $2::text::jsonb, destinatario_id = $3, actualizado_en = $4::timestamptz where id = $1",
-      [e.id, JSON.stringify(cobro), destinatarioId, d.reloj().toISOString()],
-    );
-    if (e.estado === "en_garantia") await mover(tx, d, e, "reclamado");
-    await mover(tx, d, e, inp.modo === "dolares" ? "guardado" : "pagado");
-    return { id: e.id };
   });
 
-  siFallo(res);
-  const [e] = await d.db.query<FilaEnvio>("select * from envios where id = $1", [res.id]);
+  const [e] = await d.db.query<FilaEnvio>("select * from envios where id = $1", [envioId]);
   const patas = await d.db.query<FilaPata>(
-    "select * from patas where envio_id = $1 and tipo in ('reclamo','pago_local') order by orden",
-    [res.id],
+    "select * from patas where envio_id = $1 and ok and tipo in ('reclamo','pago_local') order by orden",
+    [envioId],
   );
   return { reclamo: await vistaReclamo(d.db, d, e), cobro: e.cobro!, patas: patas.map(pataPublica) };
 }
 
-/** Billetera custodial de quien recibe, una por teléfono: ahí quedan sus dólares si decide guardarlos. */
-async function destinatarioDe(tx: Db, d: Deps, telefono: string): Promise<string> {
-  const [hay] = await tx.query<{ id: string }>("select id from destinatarios where telefono = $1", [telefono]);
-  if (hay) return hay.id;
-  const b = d.cadena.crearBilletera();
-  await tx.query(
-    `insert into destinatarios (id, telefono, billetera_dir, llave_cifrada, creado_en)
-     values ($1, $2, $3, $4, $5::timestamptz) on conflict (telefono) do nothing`,
-    [randomUUID(), telefono, b.direccion, b.llaveCifrada, d.reloj().toISOString()],
-  );
-  const [f] = await tx.query<{ id: string }>("select id from destinatarios where telefono = $1", [telefono]);
-  return f.id;
+/**
+ * Billetera custodial de quien recibe, una por (remitente, teléfono): cada María tiene su propia Carmen,
+ * aunque el jurado use el mismo número de los escenarios. Queda bloqueada para que el barrido no la toque.
+ */
+async function destinatarioDe(tx: Db, d: Deps, usuarioId: string, telefono: string) {
+  const buscar = () =>
+    tx.query<{ id: string; billetera_dir: `0x${string}` }>(
+      "select id, billetera_dir from destinatarios where usuario_id = $1 and telefono = $2 for update",
+      [usuarioId, telefono],
+    );
+  let [dest] = await buscar();
+  if (!dest) {
+    const b = d.cadena.crearBilletera();
+    await tx.query(
+      `insert into destinatarios (id, usuario_id, telefono, billetera_dir, llave_cifrada, creado_en)
+       values ($1, $2, $3, $4, $5, $6::timestamptz) on conflict (usuario_id, telefono) do nothing`,
+      [randomUUID(), usuarioId, telefono, b.direccion, b.llaveCifrada, d.reloj().toISOString()],
+    );
+    [dest] = await buscar();
+  }
+  return dest;
 }
 
-// ---------- barrido ----------
+// ---------- barrido (lo corre el cron) ----------
 
 const QUIETO_MS = 10 * 60_000;
 
 export interface ResultadoBarrido {
+  /** Patas pendientes que se pudieron cerrar (confirmadas o descartadas). */
+  resueltas: number;
   /** Garantías vencidas que volvieron a tesorería (y al saldo de María). */
   devueltas: number;
   /** Billeteras de Carmen con dólares guardados que volvieron a la custodia de tesorería. */
   barridas: number;
+  /** Suma de lo que de verdad viajó en este barrido. */
   montoCadenaUsd: string;
   pendientes: number;
 }
 
 /**
- * Devuelve a tesorería el USDC de prueba que no hace falta tener afuera: garantías vencidas y los dólares
- * guardados de Carmen tras un rato quietos. El libro solo cambia de lugar, no de dueño
- * (la cuenta pasa a `custodia:`): Carmen sigue teniendo sus dólares.
+ * Lo único que mueve plata sin que nadie toque un botón: resuelve patas pendientes, devuelve garantías
+ * vencidas y devuelve a la custodia de tesorería los dólares guardados de Carmen tras un rato quietos
+ * (el libro solo cambia de lugar: Carmen sigue teniendo sus dólares).
  */
 export async function barrer(d: Deps, opciones: { quietoMs?: number } = {}): Promise<ResultadoBarrido> {
   const ahora = d.reloj();
-  const quieto = new Date(ahora.getTime() - (opciones.quietoMs ?? QUIETO_MS)).toISOString();
-  const res = { devueltas: 0, barridas: 0, total: 0, pendientes: 0 };
+  const res = { resueltas: 0, devueltas: 0, barridas: 0, total: BigInt(0), pendientes: 0 };
+  const intentar = async (fase: (tx: Db) => Promise<Reserva | undefined>): Promise<boolean> => {
+    try {
+      const r = await d.db.transaccion(fase);
+      if (!r || r.tipo === "hecha") return false;
+      if (r.tipo === "ocupada") {
+        res.pendientes++;
+        return false;
+      }
+      const t = await ejecutar(d, r);
+      if (!t.ok) {
+        res.pendientes++;
+        return false;
+      }
+      res.total += aMicro(r.montoCadena);
+      return true;
+    } catch (e) {
+      console.error("[barrido]", e);
+      res.pendientes++;
+      return false;
+    }
+  };
 
-  const vencidos = await d.db.query<{ id: string; monto: string }>(
-    "select id, monto::text as monto from envios where estado = 'en_garantia' and vence_en <= $1::timestamptz",
+  const p = await resolverPendientes(d);
+  res.resueltas = p.resueltas;
+  res.pendientes += p.pendientes;
+
+  const vencidos = await d.db.query<{ id: string }>(
+    "select id from envios where estado = 'en_garantia' and vence_en <= $1::timestamptz order by vence_en",
     [ahora.toISOString()],
   );
-  for (const v of vencidos) {
-    const r = await vencerSiToca(d, { id: v.id }).catch((e) => {
-      console.error(`barrido: no se pudo devolver ${v.id}`, e);
-      return { id: v.id, error: String(e) };
+  for (const { id } of vencidos) {
+    const ok = await intentar(async (tx) => {
+      const [e] = await tx.query<FilaEnvio>("select * from envios where id = $1 for update", [id]);
+      if (e.estado !== "en_garantia" || new Date(e.vence_en) > d.reloj()) return undefined;
+      return reservarDevolucion(tx, d, e);
     });
-    if (!r) continue;
-    if (r.error === undefined) {
-      res.devueltas++;
-      res.total += Number(montoCadena(aCentavos(v.monto), d.config.escala));
-    } else res.pendientes++;
+    if (ok) res.devueltas++;
   }
 
+  const quieto = new Date(ahora.getTime() - (opciones.quietoMs ?? QUIETO_MS)).toISOString();
   const cuentas = await d.db.query<{ cuenta: string }>(
     `select cuenta from asientos where cuenta like 'destinatario:%' group by cuenta having sum(debe) - sum(haber) > 0`,
   );
   for (const { cuenta } of cuentas) {
-    const id = cuenta.slice("destinatario:".length);
-    try {
-      const r = await d.db.transaccion(async (tx) => {
-        const [b] = await tx.query<{ billetera_dir: `0x${string}`; llave_cifrada: string }>(
-          "select billetera_dir, llave_cifrada from destinatarios where id = $1 for update",
-          [id],
-        );
-        // Recién cobrado se deja un rato a la vista, para que Carmen vea sus dólares en el explorador.
-        const reciente = await contar(
-          tx,
-          `select count(*)::int as n from patas where ok and creado_en > $2::timestamptz
-           and (lower(hacia) = lower($1) or lower(desde) = lower($1))`,
-          [b.billetera_dir, quieto],
-        );
-        const centavos = await saldoCentavos(tx, cuenta);
-        if (reciente || centavos <= 0) return undefined;
-        const r = await ejecutarPata(tx, d, {
-          tipo: "barrido",
-          repetible: true,
-          centavos,
-          origen: billetera(b.billetera_dir, b.llave_cifrada),
-          desde: b.billetera_dir,
-          hacia: d.config.tesoreria,
-          cuentaDesde: cuenta,
-          cuentaHacia: custodia(cuenta),
-        });
-        return { r, centavos };
+    const ok = await intentar(async (tx) => {
+      const [b] = await tx.query<{ billetera_dir: `0x${string}`; llave_cifrada: string }>(
+        "select billetera_dir, llave_cifrada from destinatarios where id = $1 for update",
+        [cuenta.slice("destinatario:".length)],
+      );
+      // Recién cobrado se deja un rato a la vista, para que Carmen vea sus dólares en el explorador.
+      const reciente = await contar(
+        tx,
+        `select count(*)::int as n from patas where ok and creado_en > $2::timestamptz
+         and (lower(hacia) = lower($1) or lower(desde) = lower($1))`,
+        [b.billetera_dir, quieto],
+      );
+      const centavos = await saldoCentavos(tx, cuenta);
+      // En cadena se mueve lo que de verdad llegó (suma de lo que viajó), no el saldo del libro re-escalado.
+      const enCadena = await esperadoEnCadena(tx, b.billetera_dir);
+      if (reciente || centavos <= 0 || enCadena <= BigInt(0)) return undefined;
+      return reservar(tx, d, {
+        tipo: "barrido",
+        repetible: true,
+        centavos,
+        montoCadena: deMicro(enCadena),
+        origen: billetera(b.billetera_dir, b.llave_cifrada),
+        desde: b.billetera_dir,
+        hacia: d.config.tesoreria,
+        cuentaDesde: cuenta,
+        cuentaHacia: custodia(cuenta),
       });
-      if (!r) continue;
-      if (r.r.ok) {
-        res.barridas++;
-        res.total += Number(montoCadena(r.centavos, d.config.escala));
-      } else res.pendientes++;
-    } catch (e) {
-      console.error(`barrido: no se pudo barrer ${cuenta}`, e);
-      res.pendientes++;
-    }
+    });
+    if (ok) res.barridas++;
   }
-  return { devueltas: res.devueltas, barridas: res.barridas, montoCadenaUsd: res.total.toFixed(6), pendientes: res.pendientes };
+
+  await d.db.query("delete from cupos where creado_en < $1::timestamptz", [new Date(ahora.getTime() - 2 * DIA).toISOString()]);
+  return {
+    resueltas: res.resueltas,
+    devueltas: res.devueltas,
+    barridas: res.barridas,
+    montoCadenaUsd: deMicro(res.total),
+    pendientes: res.pendientes,
+  };
 }

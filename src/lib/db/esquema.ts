@@ -20,7 +20,8 @@ create index if not exists sesiones_ip on sesiones (ip, creado_en);
 
 create table if not exists destinatarios (
   id text primary key,
-  telefono text not null unique,
+  usuario_id text references usuarios(id),
+  telefono text not null,
   billetera_dir text not null,
   llave_cifrada text not null,
   creado_en timestamptz not null
@@ -103,4 +104,27 @@ create table if not exists asientos (
   creado_en timestamptz not null
 );
 create index if not exists asientos_cuenta on asientos (cuenta);
+
+-- ---------- migraciones: idempotentes y sin borrar datos (producción ya tiene filas) ----------
+
+-- Una pata incierta se resuelve por su nonce, no adivinando por saldos.
+alter table patas add column if not exists nonce text;
+alter table patas add column if not exists firmante text;
+alter table patas add column if not exists cobro jsonb;
+
+-- OTP: 5 intentos por ventana de 15 minutos.
+alter table envios add column if not exists otp_ventana_desde timestamptz;
+
+-- La billetera de quien recibe es por (remitente, teléfono): cada María tiene su propia Carmen.
+alter table destinatarios add column if not exists usuario_id text references usuarios(id);
+alter table destinatarios drop constraint if exists destinatarios_telefono_key;
+create unique index if not exists destinatarios_usuario_telefono on destinatarios (usuario_id, telefono);
+
+-- Cupos atómicos (sesiones, revisiones, envíos e IA): una fila por uso, contada bajo un candado por clave.
+create table if not exists cupos (
+  id bigint generated always as identity primary key,
+  clave text not null,
+  creado_en timestamptz not null
+);
+create index if not exists cupos_clave on cupos (clave, creado_en);
 `;
