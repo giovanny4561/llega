@@ -9,7 +9,7 @@ tradicional, y quien recibe —aunque no tenga banco— la reclama con un link y
 Proyecto para el **Hackathon 30X (noviembre 2026), reto Belo «Plata sin fronteras»**.
 
 - Demo: https://llega-nu.vercel.app
-- Video: _(se completa al grabar)_
+- Video: https://llega-nu.vercel.app/pitch.mp4
 
 ## La historia
 
