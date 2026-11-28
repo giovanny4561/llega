@@ -41,6 +41,11 @@ export default function Inicio() {
             ¿Eres del jurado? Así funciona por dentro
             <IconoFlecha />
           </Link>
+          <p className="mt-2 text-[0.9375rem]">
+            <Link href="/panel" className="inline-flex min-h-10 items-center text-tinta-2 underline underline-offset-4 hover:text-tinta">
+              Métricas en vivo de la demo
+            </Link>
+          </p>
         </div>
       </section>
     </main>

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { BotonProbar } from "@/components/BotonesDemo";
 import { EstadoRed } from "@/components/EstadoRed";
 import { Encabezado } from "@/components/Marca";
@@ -151,8 +152,11 @@ export default function ComoFunciona() {
           </ul>
         </section>
 
-        <div className="mt-10">
+        <div className="mt-10 flex flex-col gap-4 sm:flex-row sm:items-start">
           <BotonProbar />
+          <Link href="/panel" className="boton boton-secundario">
+            Ver métricas en vivo
+          </Link>
         </div>
       </main>
     </>

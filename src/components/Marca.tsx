@@ -11,10 +11,10 @@ export function Marca({ grande = false }: { grande?: boolean }) {
 }
 
 /** Barra superior de las pantallas de María. Carmen no la ve: su vista es mínima. */
-export function Encabezado({ derecha }: { derecha?: React.ReactNode }) {
+export function Encabezado({ derecha, ancho = "max-w-2xl" }: { derecha?: React.ReactNode; ancho?: string }) {
   return (
     <header className="bg-canario">
-      <div className="mx-auto flex max-w-2xl items-center justify-between gap-4 px-4 py-3">
+      <div className={`mx-auto flex ${ancho} items-center justify-between gap-4 px-4 py-3`}>
         <Link href="/" className="rounded-md" aria-label="Llega, ir al inicio">
           <Marca />
         </Link>

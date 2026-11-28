@@ -17,6 +17,7 @@ import type {
   Riel,
   TipoPata,
 } from "./tipos";
+import type { Panel } from "./panel";
 
 export class ErrorApi extends Error {
   constructor(
@@ -161,6 +162,11 @@ export async function cotizar(montoUsd: string, destino: Pais): Promise<Comparat
   if (MOCK) return mock.comparativa(montoUsd, destino);
   const q = new URLSearchParams({ montoUsd, destino });
   return sacar<Comparativa>(await pedir(`/api/rutas?${q}`), "comparativa");
+}
+
+/** Agregados públicos del panel. Sin modo de ejemplo: la ruta no pide sesión y funciona también en local. */
+export async function obtenerPanel(): Promise<Panel> {
+  return pedir<Panel>("/api/panel");
 }
 
 export async function salud(): Promise<Salud> {

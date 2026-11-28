@@ -56,9 +56,10 @@ export function respuestaError(e: unknown): Response {
 /** Envuelve un handler: dependencias reales y errores como `{ error }` con su código HTTP. */
 export function manejar<C>(fn: (req: NextRequest, d: Deps, ctx: C) => Promise<Response>) {
   return async (req: NextRequest, ctx: C): Promise<Response> => {
+    // Toda ruta de la API es dinámica: sin esto Next la prerenderiza en el build (precios congelados, deps abiertas al compilar).
+    // Va fuera del try: durante el build connection() rechaza a propósito y Next necesita ver ese rechazo.
+    await connection();
     try {
-      // Toda ruta de la API es dinámica: sin esto Next la prerenderiza en el build (precios congelados, deps abiertas al compilar).
-      await connection();
       return await fn(req, await obtenerDeps(), ctx);
     } catch (e) {
       return respuestaError(e);
