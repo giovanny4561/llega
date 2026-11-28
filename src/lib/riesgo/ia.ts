@@ -30,7 +30,9 @@ export const JuicioIa = z.object({
 });
 export type JuicioIa = z.infer<typeof JuicioIa>;
 
-export const TIMEOUT_MS = 12_000;
+// Presupuesto total de la IA: dos intentos de INTENTO_MS (la primera llamada en frío a veces pasa de 10 s).
+export const TIMEOUT_MS = 18_000;
+export const INTENTO_MS = 8_000;
 // Acota costo y latencia; un mensaje real de WhatsApp casi nunca pasa de esto.
 const MAX_MENSAJE = 4_000;
 
@@ -111,26 +113,45 @@ export interface RespuestaIa {
 export async function consultarIa(sistema: string, usuario: string): Promise<RespuestaIa> {
   // En Vercel el token OIDC sale del contexto de la petición; en local, de VERCEL_OIDC_TOKEN.
   const token = process.env.AI_GATEWAY_API_KEY || (await getVercelOidcToken());
-  const r = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: process.env.LLM_MODELO || "openai/gpt-4.1-mini",
-      temperature: 0,
-      max_tokens: 500,
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: sistema },
-        { role: "user", content: usuario },
-      ],
-    }),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+  const cuerpo = JSON.stringify({
+    model: process.env.LLM_MODELO || "openai/gpt-4.1-mini",
+    temperature: 0,
+    max_tokens: 500,
+    response_format: { type: "json_object" },
+    messages: [
+      { role: "system", content: sistema },
+      { role: "user", content: usuario },
+    ],
   });
-  const j = await r.json().catch(() => null);
-  if (!r.ok) throw new Error(`AI Gateway respondió ${r.status}: ${String(j?.error?.message ?? "").slice(0, 200)}`);
-  const texto = j?.choices?.[0]?.message?.content;
-  if (typeof texto !== "string") throw new Error("AI Gateway no devolvió contenido");
-  return { texto, usage: j.usage };
+  let ultimo: unknown;
+  // Un reintento solo ante fallas pasajeras (tiempo, red, 429, 5xx); un 4xx no mejora reintentando.
+  for (let intento = 0; intento < 2; intento++) {
+    try {
+      const r = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: cuerpo,
+        signal: AbortSignal.timeout(INTENTO_MS),
+      });
+      const j = await r.json().catch(() => null);
+      if (!r.ok) {
+        const e = new Error(`AI Gateway respondió ${r.status}: ${String(j?.error?.message ?? "").slice(0, 200)}`);
+        if (r.status === 429 || r.status >= 500) {
+          ultimo = e;
+          continue;
+        }
+        throw e;
+      }
+      const texto = j?.choices?.[0]?.message?.content;
+      if (typeof texto !== "string") throw new Error("AI Gateway no devolvió contenido");
+      return { texto, usage: j.usage };
+    } catch (e) {
+      const pasajera = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError" || e instanceof TypeError);
+      if (!pasajera) throw e;
+      ultimo = e;
+    }
+  }
+  throw ultimo instanceof Error ? ultimo : new Error("la IA no respondió");
 }
 
 export const llmGateway: Llm = async (sistema, usuario) => (await consultarIa(sistema, usuario)).texto;
