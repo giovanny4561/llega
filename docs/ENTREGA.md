@@ -22,7 +22,7 @@ QUÉ ES REAL (viabilidad técnica)
 - Un movimiento por paso, unos 8 s.
 - Transferencias fuera de la transacción de base de datos; un movimiento dudoso se resuelve por su nonce en el contrato de USDC, nunca se vuelve a firmar.
 - Libro de doble partida, cobro idempotente y bloqueos contra doble cobro.
-- 125 pruebas automáticas.
+- 127 pruebas automáticas.
 - Escudo evaluado con 33 casos sintéticos en español latinoamericano: 0 de 20 estafas pasaron como riesgo bajo y 0 de 13 envíos legítimos quedaron frenados. Unos 1,8 s y US$0,0007 por revisión.
 - Dos revisiones independientes (dinero y seguridad) antes de entregar, con sus arreglos aplicados.
 
