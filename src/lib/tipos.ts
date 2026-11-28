@@ -21,8 +21,14 @@ export interface ResultadoTransferencia {
   error?: string;
   /** true si no se pudo confirmar en cadena: NO reintentar con un nuevo transferir() (firmaría otro nonce). */
   incierto?: boolean;
+  /** Quién firmó y con qué nonce: con esto se resuelve un incierto sin adivinar por saldos. */
+  desde?: `0x${string}`;
+  nonce?: `0x${string}`;
   ms: number;
 }
+
+/** Estado de una autorización EIP-3009 en el contrato USDC. */
+export type EstadoAutorizacion = "usada" | "libre" | "desconocido";
 
 export interface Cadena {
   modo: ModoCadena;
@@ -34,6 +40,8 @@ export interface Cadena {
   saldoUsd(direccion: `0x${string}`): Promise<string>;
   enlaceTx(txHash: `0x${string}`): string;
   enlaceDireccion(direccion: `0x${string}`): string;
+  /** authorizationState(desde, nonce) del contrato USDC; "desconocido" si la red no responde. */
+  estadoAutorizacion(desde: `0x${string}`, nonce: `0x${string}`): Promise<EstadoAutorizacion>;
 }
 
 // ---------- riesgo ----------

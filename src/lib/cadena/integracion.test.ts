@@ -63,6 +63,9 @@ describe.skipIf(!activa)("cadena real (Base Sepolia)", () => {
     const ida = await cadena.transferir("tesoreria", nueva.direccion, "0.01");
     console.log("ida:", ida);
     expect(ida.ok).toBe(true);
+    expect(ida.desde).toBe(getAddress(TESORERIA));
+    expect(await cadena.estadoAutorizacion(ida.desde!, ida.nonce!)).toBe("usada");
+    expect(await cadena.estadoAutorizacion(ida.desde!, `0x${"0".repeat(63)}1`)).toBe("libre");
     expect(await cadena.saldoUsd(nueva.direccion)).toBe("0.01");
 
     const vuelta = await cadena.transferir(nueva, TESORERIA, "0.01");

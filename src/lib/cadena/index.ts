@@ -12,7 +12,7 @@ import {
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { baseSepolia } from "viem/chains";
-import type { Billetera, Cadena, ResultadoTransferencia } from "@/lib/tipos";
+import type { Billetera, Cadena, EstadoAutorizacion, ResultadoTransferencia } from "@/lib/tipos";
 import { cifrar, descifrar } from "./cifrado";
 import { armarCuerpo, liquidar } from "./facilitador";
 import { firmarAutorizacion, type Autorizacion, type DominioToken } from "./firma";
@@ -43,7 +43,7 @@ const MSJ = {
   billetera: "No pudimos abrir la billetera de origen.",
   saldo: "No hay saldo suficiente para hacer este movimiento.",
   red: "No pudimos completar el movimiento en la red. Intenta de nuevo en un momento.",
-  incierto: "No pudimos confirmar si el movimiento se hizo. Revisa el saldo antes de intentarlo otra vez.",
+  incierto: "Estamos confirmando tu movimiento en la red. No lo intentes de nuevo: en unos minutos se aclara solo.",
 };
 
 const log = (msg: string, detalle?: unknown) => console.error(`[cadena] ${msg}`, detalle ?? "");
@@ -62,8 +62,14 @@ function conPrefijo(llave: string): `0x${string}` {
 export function crearCadena(): Cadena {
   const e = process.env;
   if (e.RED && e.RED !== "base-sepolia") throw new Error(`RED=${e.RED} no está soportada; solo base-sepolia`);
-  const simulado = e.CADENA_MODO === "simulado" || !e.TESORERIA_LLAVE || !e.LLAVE_MAESTRA;
-  return simulado ? crearSimulada() : crearReal();
+  if (e.CADENA_MODO === "simulado") return crearSimulada();
+  if (e.TESORERIA_LLAVE && e.LLAVE_MAESTRA) return crearReal();
+  // En producción, simular por llaves faltantes escondería un error de configuración.
+  if (e.NODE_ENV === "production") {
+    throw new Error("Faltan TESORERIA_LLAVE o LLAVE_MAESTRA. Para simular en producción usa CADENA_MODO=simulado.");
+  }
+  log("Faltan llaves: la cadena corre en modo simulado");
+  return crearSimulada();
 }
 
 // ---------- real ----------
@@ -116,17 +122,14 @@ function crearReal(): Cadena {
     }
   }
 
+  const autorizacionUsada = (desde: `0x${string}`, nonce: `0x${string}`) =>
+    publico.readContract({ address: usdc, abi: ABI_USDC, functionName: "authorizationState", args: [getAddress(desde), nonce] });
+
   /** La cadena es la fuente de verdad: si el nonce ya se usó, el movimiento se hizo. */
   async function reconciliar(a: Autorizacion, desdeBloque: bigint, esperarMs: number) {
     const limite = Date.now() + esperarMs;
     for (;;) {
-      const usada = await publico.readContract({
-        address: usdc,
-        abi: ABI_USDC,
-        functionName: "authorizationState",
-        args: [a.from, a.nonce],
-      });
-      if (usada) {
+      if (await autorizacionUsada(a.from, a.nonce)) {
         const logs = await publico.getLogs({
           address: usdc,
           event: ABI_USDC.find((x) => x.type === "event" && x.name === "AuthorizationUsed")!,
@@ -150,8 +153,16 @@ function crearReal(): Cadena {
     direccionDe: (b) => getAddress(b.direccion),
     async transferir(origen, destino, montoUsd): Promise<ResultadoTransferencia> {
       const inicio = Date.now();
-      const fin = (r: Partial<ResultadoTransferencia>): ResultadoTransferencia =>
-        ({ ok: false, modo: "real", red: "base-sepolia", ...r, ms: Date.now() - inicio });
+      let a: Autorizacion | undefined;
+      // Desde que hay firma, todo resultado lleva desde+nonce para poder resolverlo en la cadena.
+      const fin = (r: Partial<ResultadoTransferencia>): ResultadoTransferencia => ({
+        ok: false,
+        modo: "real",
+        red: "base-sepolia",
+        ...(a && { desde: a.from, nonce: a.nonce }),
+        ...r,
+        ms: Date.now() - inicio,
+      });
 
       let valor: bigint;
       try {
@@ -169,7 +180,6 @@ function crearReal(): Cadena {
         return fin({ error: MSJ.billetera });
       }
 
-      let a: Autorizacion | undefined;
       let desdeBloque = BigInt(0);
       let ambiguo = false;
       try {
@@ -195,12 +205,11 @@ function crearReal(): Cadena {
         }
         const rec = await reconciliar(a, desdeBloque, ambiguo ? 20_000 : 0);
         if (rec.usada) return fin({ ok: true, txHash: rec.tx, enlace: rec.tx && enlaceTx(rec.tx) });
-        const claro = mensajePara(motivo);
-        return fin({ error: claro === MSJ.saldo || !ambiguo ? claro : MSJ.incierto });
+        return fin(ambiguo ? { error: MSJ.incierto, incierto: true } : { error: mensajePara(motivo) });
       } catch (err) {
         log("Error de red al transferir", { err: String(err), nonce: a?.nonce });
         // Si ya firmamos, no podemos afirmar que falló sin mirar la cadena.
-        return fin({ error: a ? MSJ.incierto : MSJ.red });
+        return fin(a ? { error: MSJ.incierto, incierto: true } : { error: MSJ.red });
       }
     },
     async saldoUsd(direccion) {
@@ -214,6 +223,14 @@ function crearReal(): Cadena {
     },
     enlaceTx,
     enlaceDireccion,
+    async estadoAutorizacion(desde, nonce): Promise<EstadoAutorizacion> {
+      try {
+        return (await autorizacionUsada(desde, nonce)) ? "usada" : "libre";
+      } catch (err) {
+        log("No se pudo leer authorizationState", { desde, nonce, err: String(err) });
+        return "desconocido";
+      }
+    },
   };
 }
 
@@ -221,6 +238,7 @@ function crearReal(): Cadena {
 
 // Libro en memoria compartido por todo el proceso, para que los saldos persistan entre peticiones.
 const saldosSim = new Map<string, bigint>();
+const noncesSim = new Set<string>();
 let contadorSim = 0;
 const TESORERIA_SIM_SALDO = aUnidades("1000000");
 
@@ -259,11 +277,15 @@ function crearSimulada(): Cadena {
       saldosSim.set(desde, saldo(desde) - valor);
       saldosSim.set(getAddress(destino), saldo(destino) + valor);
       const txHash = keccak256(toHex(`llega-simulado|${++contadorSim}|${desde}|${getAddress(destino)}|${valor}`));
+      const nonce = toHex(randomBytes(32));
+      noncesSim.add(`${desde}|${nonce}`);
       // Sin enlace: un hash simulado no existe en el explorador.
-      return fin({ ok: true, txHash });
+      return fin({ ok: true, txHash, desde, nonce });
     },
     saldoUsd: async (direccion) => deUnidades(saldo(direccion)),
     enlaceTx,
     enlaceDireccion,
+    estadoAutorizacion: async (desde, nonce) =>
+      noncesSim.has(`${getAddress(desde)}|${nonce.toLowerCase()}`) ? "usada" : "libre",
   };
 }
