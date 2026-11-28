@@ -119,7 +119,8 @@ export type TipoPata = "carga" | "garantia" | "comision" | "reclamo" | "pago_loc
 
 export interface Pata {
   tipo: TipoPata;
-  montoUsd: string;
+  montoUsd: string; // monto mostrado a la persona
+  montoCadenaUsd?: string; // monto que viajó en la red de prueba (montoUsd × DEMO_ESCALA)
   desde: string;
   hacia: string;
   resultado: ResultadoTransferencia;
@@ -179,6 +180,7 @@ export interface ReclamoPublico {
   rieles: Riel[]; // opciones de cobro en su país
   cotizacionLocal: { monto: string; moneda: Moneda; fuente: string };
   telefonoVerificado: boolean;
+  telefonoEnmascarado?: string;
   otpDemo?: string; // solo en modo demo
   venceEn: string;
 }
