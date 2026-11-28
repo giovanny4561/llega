@@ -122,3 +122,60 @@ export interface Pata {
   resultado: ResultadoTransferencia;
   creadoEn: string;
 }
+
+export interface Destinatario {
+  nombre: string;
+  telefono: string; // E.164, p. ej. +584121234567
+  pais: Pais;
+  relacion: string; // "mamá", "hermano", ...
+}
+
+export interface Revision {
+  revisionId: string;
+  riesgo: ResultadoRiesgo;
+  comparativa: Comparativa;
+}
+
+export interface Cobro {
+  modo: "local" | "dolares";
+  riel?: string;
+  cuentaEnmascarada?: string;
+  recibe: { monto: string; moneda: Moneda };
+}
+
+/** Forma pública de un envío (lo que devuelve la API a la UI). */
+export interface Envio {
+  id: string;
+  codigo: string; // va en el link de reclamo /r/:codigo
+  estado: EstadoEnvio;
+  retencion: Retencion;
+  retencionHasta?: string; // ISO, para "24h"
+  montoUsd: string;
+  comisionUsd: string;
+  destinatario: Destinatario;
+  riesgo: ResultadoRiesgo;
+  comparativa: Comparativa;
+  patas: Pata[];
+  linkReclamo: string;
+  direccionGarantia: `0x${string}`;
+  enlaceGarantia: string;
+  cobro?: Cobro;
+  venceEn: string;
+  creadoEn: string;
+}
+
+/** Lo que ve Carmen al abrir el link (sin datos de más). */
+export interface ReclamoPublico {
+  codigo: string;
+  remitenteNombre: string;
+  montoUsd: string;
+  estado: EstadoEnvio;
+  retenida: boolean;
+  motivoRetencion?: string;
+  pais: Pais;
+  rieles: Riel[]; // opciones de cobro en su país
+  cotizacionLocal: { monto: string; moneda: Moneda; fuente: string };
+  telefonoVerificado: boolean;
+  otpDemo?: string; // solo en modo demo
+  venceEn: string;
+}
