@@ -24,11 +24,12 @@ export function cadenaFalsa() {
   const cola: Respuesta[] = [];
   const llamadas: { desde: string; hacia: string; monto: string }[] = [];
   let n = 0;
-  const cadena: Cadena & { cola: Respuesta[]; llamadas: typeof llamadas } = {
+  const cadena: Cadena & { cola: Respuesta[]; llamadas: typeof llamadas; vaciar(dir: string): void } = {
     modo: "simulado",
     red: "base-sepolia",
     cola,
     llamadas,
+    vaciar: (dir) => void saldos.set(dir.toLowerCase(), BigInt(0)),
     crearBilletera: () => ({ direccion: `0x${randomBytes(20).toString("hex")}`, llaveCifrada: "falsa" }),
     direccionDe: (b) => b.direccion,
     async transferir(origen, destino, monto): Promise<ResultadoTransferencia> {
@@ -39,7 +40,9 @@ export function cadenaFalsa() {
       const resp = cola.shift() ?? "ok";
       if (resp === "falla") return { ...base, ok: false, error: "La red no respondió." };
       const v = aMicro(monto);
-      if ((saldos.get(desde) ?? BigInt(0)) < v) return { ...base, ok: false, error: "No hay saldo suficiente." };
+      // Mismo texto que el módulo de cadena real cuando falta saldo.
+      if ((saldos.get(desde) ?? BigInt(0)) < v)
+        return { ...base, ok: false, error: "No hay saldo suficiente para hacer este movimiento." };
       if (resp !== "incierto_no") {
         saldos.set(desde, (saldos.get(desde) ?? BigInt(0)) - v);
         saldos.set(destino.toLowerCase(), (saldos.get(destino.toLowerCase()) ?? BigInt(0)) + v);

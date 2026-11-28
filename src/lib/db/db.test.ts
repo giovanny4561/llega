@@ -6,8 +6,7 @@ describe("db", () => {
     const db = await crearDbMemoria();
     await aplicarEsquema(db);
     await db.query(
-      `insert into usuarios (id, nombre, billetera_dir, llave_cifrada, historial, creado_en)
-       values ('u1', 'María', '0xabc', 'x', $1::text::jsonb, now())`,
+      `insert into usuarios (id, nombre, historial, creado_en) values ('u1', 'María', $1::text::jsonb, now())`,
       [JSON.stringify([{ telefono: "+58", montoUsd: "1.00" }])],
     );
     const [u] = await db.query<{ historial: unknown; creado_en: unknown }>("select historial, creado_en from usuarios");
@@ -22,7 +21,7 @@ describe("db", () => {
     const db = await crearDbMemoria();
     await expect(
       db.transaccion(async (tx) => {
-        await tx.query("insert into usuarios (id, nombre, billetera_dir, llave_cifrada, creado_en) values ('u1','M','0x','x',now())");
+        await tx.query("insert into usuarios (id, nombre, creado_en) values ('u1', 'M', now())");
         throw new Error("falla a propósito");
       }),
     ).rejects.toThrow("falla a propósito");

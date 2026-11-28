@@ -1,11 +1,10 @@
 // Idempotente: se aplica en cada arranque.
 // Montos mostrados en numeric(12,2); el monto que de verdad viaja por la cadena (escala de demo) en numeric(18,6).
 export const ESQUEMA = `
+-- María no tiene billetera propia: su plata vive en custodia de tesorería (como una cuenta Belo).
 create table if not exists usuarios (
   id text primary key,
   nombre text not null,
-  billetera_dir text not null,
-  llave_cifrada text not null,
   historial jsonb not null default '[]'::jsonb,
   creado_en timestamptz not null
 );
@@ -73,7 +72,6 @@ create table if not exists patas (
   id text primary key,
   orden bigint generated always as identity,
   envio_id text references envios(id),
-  usuario_id text references usuarios(id),
   tipo text not null check (tipo in ('carga','garantia','comision','reclamo','pago_local','devolucion','barrido')),
   monto numeric(12,2) not null check (monto > 0),
   monto_cadena numeric(18,6) not null check (monto_cadena > 0),
@@ -85,12 +83,12 @@ create table if not exists patas (
   -- La cadena no pudo confirmar si se movió: no se vuelve a firmar hasta resolverlo por saldo.
   incierto boolean not null default false,
   resultado jsonb not null,
+  cobro jsonb,
   creado_en timestamptz not null
 );
 create index if not exists patas_envio on patas (envio_id, creado_en);
--- Segunda línea de defensa contra doble cobro / doble devolución: una sola pata exitosa por tipo
--- (la carga justo a tiempo puede repetirse si un barrido se llevó la plata entre dos intentos).
-create unique index if not exists patas_unicas on patas (envio_id, tipo) where ok and envio_id is not null and tipo <> 'carga';
+-- Segunda línea de defensa contra doble cobro / doble devolución: una sola pata exitosa por tipo.
+create unique index if not exists patas_unicas on patas (envio_id, tipo) where ok and envio_id is not null;
 create index if not exists patas_desde on patas (lower(desde)) where incierto;
 create index if not exists patas_hacia on patas (lower(hacia)) where incierto;
 

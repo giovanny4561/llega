@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "@/lib/db";
-import type { Billetera, Pata, ResultadoTransferencia, TipoPata } from "@/lib/tipos";
+import type { Billetera, Cobro, Pata, ResultadoTransferencia, TipoPata } from "@/lib/tipos";
 import { deCentavos, montoCadena, type Deps } from "./deps";
 
 // La firma EIP-3009 vale 5 minutos; pasado ese margen, el saldo en cadena ya no puede cambiar por ella.
@@ -17,15 +17,16 @@ export const custodia = (cuenta: string) => `custodia:${cuenta}`;
 export interface PataNueva {
   tipo: TipoMovimiento;
   envioId?: string;
-  usuarioId?: string;
   centavos: number;
   origen: Billetera | "tesoreria";
   desde: string;
   hacia: `0x${string}`;
   cuentaDesde: string;
   cuentaHacia: string;
-  /** Carga y barrido pueden repetirse; las demás patas son únicas por envío. */
+  /** El barrido puede repetirse; las demás patas son únicas por envío. */
   repetible?: boolean;
+  /** Cómo quiso cobrar Carmen: se guarda con la pata por si queda incierta y se confirma después. */
+  cobro?: Cobro;
 }
 
 export interface FilaPata {
@@ -153,10 +154,11 @@ export async function ejecutarPata(tx: Db, d: Deps, p: PataNueva): Promise<Resul
     }
   }
   // Lo resuelto cambió los saldos que quien llama usó para calcular el monto: que lo intente de nuevo.
-  if (resueltaOk && p.repetible) return { ...resueltaOk, ok: false, txHash: undefined, enlace: undefined, error: RECALCULAR };
-  if (resueltaOk && p.envioId) {
-    const ahora = await pataExitosa(tx, p.tipo as TipoPata, p.envioId);
-    if (ahora) return ahora.resultado;
+  if (resueltaOk) {
+    const misma = !p.repetible && p.envioId ? await pataExitosa(tx, p.tipo as TipoPata, p.envioId) : undefined;
+    if (misma) return misma.resultado;
+    // Salió otra pata que estaba pendiente: nada nuevo se firma hasta que quien llama ponga el estado al día.
+    return { ...resueltaOk, ok: false, txHash: undefined, enlace: undefined, error: RECALCULAR };
   }
 
   const enCadena = montoCadena(p.centavos, d.config.escala);
@@ -178,13 +180,12 @@ export async function ejecutarPata(tx: Db, d: Deps, p: PataNueva): Promise<Resul
 
   const id = randomUUID();
   await tx.query(
-    `insert into patas (id, envio_id, usuario_id, tipo, monto, monto_cadena, desde, hacia, cuenta_desde, cuenta_hacia,
-       ok, incierto, resultado, creado_en)
-     values ($1, $2, $3, $4, $5::numeric, $6::numeric, $7, $8, $9, $10, $11, $12, $13::text::jsonb, $14::timestamptz)`,
+    `insert into patas (id, envio_id, tipo, monto, monto_cadena, desde, hacia, cuenta_desde, cuenta_hacia,
+       ok, incierto, resultado, cobro, creado_en)
+     values ($1, $2, $3, $4::numeric, $5::numeric, $6, $7, $8, $9, $10, $11, $12::text::jsonb, $13::text::jsonb, $14::timestamptz)`,
     [
       id,
       p.envioId ?? null,
-      p.usuarioId ?? null,
       p.tipo,
       deCentavos(p.centavos),
       enCadena,
@@ -195,6 +196,7 @@ export async function ejecutarPata(tx: Db, d: Deps, p: PataNueva): Promise<Resul
       r.ok,
       !r.ok && !!r.incierto,
       JSON.stringify(r),
+      p.cobro ? JSON.stringify(p.cobro) : null,
       d.reloj().toISOString(),
     ],
   );
