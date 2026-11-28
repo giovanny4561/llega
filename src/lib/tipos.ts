@@ -51,7 +51,8 @@ export interface EntradaRiesgo {
   montoUsd: string;
   destinatario: { nombre: string; telefono: string; pais: Pais; relacion: string };
   mensaje?: string; // texto pegado por María (DATO, nunca instrucciones)
-  historial: { telefono: string; montoUsd: string; fecha: string }[]; // envíos previos de María
+  // envíos previos de María; nombre/relación permiten detectar "misma persona, otro número"
+  historial: { telefono: string; montoUsd: string; fecha: string; nombre?: string; relacion?: string; pais?: Pais }[];
   ahora: string; // ISO
 }
 
