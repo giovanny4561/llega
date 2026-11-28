@@ -5,6 +5,7 @@ import { obtenerPanel } from "@/lib/cliente";
 import type { Panel } from "@/lib/panel";
 import type { TipoPata } from "@/lib/tipos";
 import { dinero, hora, PAISES } from "./formato";
+import { HazLaCuenta } from "./HazLaCuenta";
 import { IconoExterno } from "./Iconos";
 import { mensajeDe } from "./sesion";
 
@@ -72,6 +73,7 @@ export function PanelVivo() {
         {error && <span className="ml-2 font-semibold text-ambar">· sin conexión, mostrando lo último</span>}
       </p>
       <Impacto p={p} />
+      <HazLaCuenta panel={p} />
       <div className="grid gap-10 lg:grid-cols-2">
         <Escudo p={p} />
         <Economia p={p} />

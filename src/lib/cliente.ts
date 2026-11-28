@@ -164,6 +164,20 @@ export async function cotizar(montoUsd: string, destino: Pais): Promise<Comparat
   return sacar<Comparativa>(await pedir(`/api/rutas?${q}`), "comparativa");
 }
 
+/** «Prueba el escudo»: revisa un mensaje sin crear envíos ni mover plata. */
+export async function probarEscudo(pedido: {
+  mensaje: string;
+  relacion?: string;
+  telefonoNuevo?: boolean;
+}): Promise<{ riesgo: ResultadoRiesgo; sinIa: boolean }> {
+  if (MOCK) {
+    await esperar(900);
+    const tel = pedido.telefonoNuevo ? "+584149876543" : TEL_MAMA;
+    return { riesgo: mock.riesgo({ nombre: "Carmen", telefono: tel, pais: "VE", relacion: pedido.relacion ?? "mamá" }, pedido.mensaje), sinIa: false };
+  }
+  return pedir("/api/escudo/probar", json(pedido));
+}
+
 /** Agregados públicos del panel. Sin modo de ejemplo: la ruta no pide sesión y funciona también en local. */
 export async function obtenerPanel(): Promise<Panel> {
   return pedir<Panel>("/api/panel");

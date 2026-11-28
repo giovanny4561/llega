@@ -2,10 +2,9 @@
 import type { Deps } from "@/lib/envios/deps";
 import type { EstadoEnvio, NivelRiesgo, Pais, TipoPata } from "@/lib/tipos";
 
-/** Costo medido por revisión con IA (gpt-4.1-mini, evaluación del escudo). */
-export const COSTO_IA_USD = 0.00074;
-/** Respaldo si no se puede consultar el gas de Base mainnet. */
-export const GAS_RESPALDO_USD = 0.00085;
+import { COSTO_IA_USD, GAS_RESPALDO_USD } from "./proyeccion";
+
+export { COSTO_IA_USD, GAS_RESPALDO_USD };
 
 const SALIDOS = ["en_garantia", "reclamado", "pagado", "guardado", "devuelto"];
 const EN_CAMINO_O_ENTREGADOS = ["en_garantia", "reclamado", "pagado", "guardado"];
