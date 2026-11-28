@@ -58,17 +58,3 @@ npm test
 npm run dev
 ```
 
-## Créditos y referencias
-
-Todo el código de este repositorio se escribió durante el hackathon. Estas son las ideas, servicios y librerías en los que se apoya:
-
-- **Belo** — API pública de precios (`api.belo.app/public/price`) y la sesión de preparación del reto.
-- **Twin** — stablecoins en moneda local (COLt, MEXt, BRAt, PERt…) que aparecen en los pares de Belo.
-- **Ultravioleta DAO** — facilitador x402 público que paga el gas en redes de prueba; la idea de retener el pago hasta que quien paga lo libere viene de su proyecto Execution Market.
-- **x402** (x402 Foundation / Coinbase) — especificación de pagos y facilitador de respaldo.
-- **Circle** — USDC, EIP-3009 y el faucet de prueba.
-- **DolarApi** — tasa oficial del BCV para bolívares (Belo no cotiza VES).
-- **Coinbase** — precio público de CELO para estimar gas.
-- Inspiración de producto: envíos por link que vuelven si nadie los reclama (Daimo, Peanut), ruteo por costo y rechazo (Hyperswitch), motores de decisión antifraude en tiempo real (Marble).
-- **Mandato** — proyecto anterior del mismo autor (reto Blinka, Hackathon 30X octubre 2026), del que viene la experiencia en reglas de pago y explicación de decisiones; no se copió código.
-- Librerías: Next.js, React, viem, zod, postgres, PGlite, @vercel/oidc, vitest, Tailwind CSS.
