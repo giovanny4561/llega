@@ -74,6 +74,16 @@ a {
   text-decoration-thickness: 1px;
 }
 
+/* Banda azul tinta (bloque del jurado): muescas del boleto y foco visibles sobre el azul. */
+.banda-tinta {
+  --suelo-local: var(--color-tinta);
+  background: var(--color-tinta);
+  color: #fff;
+}
+.banda-tinta :focus-visible {
+  outline-color: var(--color-canario);
+}
+
 @layer components {
   .condensada {
     font-family: var(--font-condensada);
@@ -122,6 +132,14 @@ a {
   }
   .boton-secundario:hover:not(:disabled) {
     background: var(--color-canario-2);
+  }
+  .boton-canario {
+    background: var(--color-canario);
+    color: var(--color-tinta);
+    box-shadow: 0 2px 0 0 #c9a200;
+  }
+  .boton-canario:hover:not(:disabled) {
+    background: #ffe066;
   }
   .boton-peligro {
     background: var(--color-papel);

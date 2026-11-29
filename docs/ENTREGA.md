@@ -26,6 +26,12 @@ QUÉ ES REAL (viabilidad técnica)
 - Escudo evaluado con 33 casos sintéticos en español latinoamericano: 0 de 20 estafas pasaron como riesgo bajo y 0 de 13 envíos legítimos quedaron frenados. Unos 1,8 s y US$0,0007 por revisión.
 - Dos revisiones independientes (dinero y seguridad) antes de entregar, con sus arreglos aplicados.
 
+CÓMO ESTÁ HECHA Y POR QUÉ CUESTA US$0,01
+- Next.js 16 + TypeScript en Vercel y Postgres. USDC en Base (Base Sepolia en la demo) con firmas EIP-3009 y un facilitador x402 que paga el gas. Escudo: reglas + GPT-4.1 mini por Vercel AI Gateway. Precios: API pública de Belo y tasa BCV.
+- Sin bancos en el medio: mover la plata en Base cuesta ≈ US$0,0009 por movimiento y revisar con IA ≈ US$0,0007. Un envío completo cuesta ≈ US$0,003 y cobramos US$0,01 (margen ~71 %, en vivo en /panel).
+- Una remesa tradicional cobra más del 6 % (promedio mundial del Banco Mundial). Entre usuarios de Belo enviar es gratis y el costo está en el cambio. Llega usa esos mismos precios y suma lo que falta: el link para quien no tiene Belo, el escudo antes de enviar y la devolución si nadie cobra.
+- Hecho desde cero este fin de semana por un equipo de una persona con agentes de IA en paralelo.
+
 INNOVACIÓN
 - IA con intención: no decide sola ni mueve plata. Revisa el contexto que la persona pega, detecta instrucciones escondidas, y sus textos nunca pueden mostrar teléfonos ni links (un estafador no puede colar «llama al…»).
 - La garantía devuelve la plata si nadie la reclama, para quien envía a alguien sin banco ni app.
